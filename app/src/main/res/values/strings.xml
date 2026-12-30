@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TuneUnseal</string>
+    <string name="shell_subtitle">Android development baseline (M0)</string>
+    <string name="shell_status">Empty shell · no bundled audio sources or protocols</string>
+</resources>

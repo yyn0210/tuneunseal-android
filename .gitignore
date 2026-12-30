@@ -1,0 +1,37 @@
+# Gradle / Android Studio
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+*.hprof
+
+# Signing material and secrets — never commit
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+release-signing.properties
+.env
+.env.*
+
+# Plugin packages and decrypted plugin payloads — never commit
+*.tupkg
+**/plugin.wasm
+
+# Optional local-only private denylist for tools/sensitive_scan.py — never commit
+.sensitive-denylist.local
+sensitive-denylist.local
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+
+# Python tooling caches
+__pycache__/
+*.pyc

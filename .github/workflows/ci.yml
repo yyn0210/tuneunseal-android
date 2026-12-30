@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Read-only by default; no job creates releases, tags or pushes artifacts.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test, lint, SBOM and compliance checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      # GitHub-hosted Ubuntu runners ship the Android SDK (ANDROID_HOME) with
+      # accepted licenses. android-actions/setup-android@v3 currently fails on
+      # the removed "tools" package, so only install the two packages we need.
+      - name: Install platform 36 and build-tools
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | head -n 1)"
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Setup Gradle wrapper
+        run: chmod +x ./gradlew
+
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --console=plain
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --console=plain
+
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --console=plain
+
+      - name: Generate CycloneDX SBOMs
+        run: ./gradlew sbom --console=plain
+
+      - name: Verify THIRD_PARTY_NOTICES.md is current
+        run: python3 tools/generate_third_party_notices.py --check
+
+      - name: Fail-closed sensitive artifact and secret scan
+        run: python3 tools/sensitive_scan.py
+
+      - name: Sensitive scan regression tests
+        run: python3 tools/test_sensitive_scan.py
+
+      - name: Upload build reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.txt
+            app/build/reports/cyclonedx/bom.json
+            core/plugin-host/build/reports/cyclonedx/bom.json
+            app/build/outputs/apk/debug/app-debug.apk
