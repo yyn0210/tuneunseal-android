@@ -136,8 +136,11 @@ fun TuneUnsealApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    var actionTrack by remember { mutableStateOf<TrackUiModel?>(null) }
-    var actionTrackPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    // One saver-friendly object pairs the track id with its playlist context,
+    // so recreation restores both together (never a stale playlist id alone).
+    var actionTarget by rememberSaveable(stateSaver = TrackActionTarget.Saver) {
+        mutableStateOf<TrackActionTarget?>(null)
+    }
     var addToPlaylistIds by remember { mutableStateOf<List<String>?>(null) }
     var showImportSource by remember { mutableStateOf(false) }
     var detailsTrack by remember { mutableStateOf<TrackUiModel?>(null) }
@@ -311,43 +314,36 @@ fun TuneUnsealApp(
         )
     }
 
-    actionTrack?.let { track ->
-        val latest = state.track(track.id) ?: track
-        val playlistContextId = actionTrackPlaylistId?.takeIf { pid ->
+    actionTarget?.let { target ->
+        val latest = state.track(target.trackId) ?: return@let
+        val playlistContextId = target.playlistId?.takeIf { pid ->
             state.playlists.firstOrNull { it.id == pid }?.trackIds?.contains(latest.id) == true
         }
         TrackActionSheet(
             track = latest,
-            onDismiss = {
-                actionTrack = null
-                actionTrackPlaylistId = null
-            },
+            onDismiss = { actionTarget = null },
             onEditTags = {
-                actionTrack = null
-                actionTrackPlaylistId = null
+                actionTarget = null
                 if (latest.isEditable) {
                     navController.navigate(Routes.tagEdit(latest.id))
                 }
             },
             onAddToPlaylist = {
-                actionTrack = null
+                actionTarget = null
                 addToPlaylistIds = listOf(latest.id)
             },
             onToggleFavorite = {
-                actionTrack = null
-                actionTrackPlaylistId = null
+                actionTarget = null
                 viewModel.toggleFavorite(latest.id)
             },
             onRemoveFromPlaylist = playlistContextId?.let { pid ->
                 {
-                    actionTrack = null
-                    actionTrackPlaylistId = null
+                    actionTarget = null
                     viewModel.removeTrackFromPlaylist(pid, latest.id)
                 }
             },
             onDetails = {
-                actionTrack = null
-                actionTrackPlaylistId = null
+                actionTarget = null
                 scope.launch {
                     val inspection = viewModel.inspectTrack(latest.id)
                     if (inspection != null) {
@@ -450,10 +446,9 @@ fun TuneUnsealApp(
                         viewModel = viewModel,
                         state = state,
                         playlists = playlists,
-                        onOpenTrack = { actionTrack = it },
+                        onOpenTrack = { actionTarget = trackActionTarget(it) },
                         onOpenTrackFromPlaylist = { playlistId, track ->
-                            actionTrackPlaylistId = playlistId
-                            actionTrack = track
+                            actionTarget = playlistTrackActionTarget(playlistId, track)
                         },
                         onBatchAddToPlaylist = { ids -> addToPlaylistIds = ids },
                         onBatchToggleFavorite = { ids -> viewModel.toggleFavoriteBatch(ids) },
@@ -577,7 +572,6 @@ private fun AppNavHost(
                 loading = state.loading,
                 loadError = state.loadError,
                 scanning = state.scanning,
-                scanningFound = 0,
                 onRetry = viewModel::refresh,
                 onSearch = onOpenSearch,
                 onImportMusic = onRequestImport,

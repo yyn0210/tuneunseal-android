@@ -203,8 +203,13 @@ fun buildPlaylistUiModels(
     }
 }
 
-/** Raw "artist · album" (blank fields are localized by the UI). */
-fun TrackUiModel.subtitle(): String = "$displayArtist · $displayAlbum"
+/** Pure "artist · album" subtitle with localized fallbacks for blank fields. */
+fun formatTrackSubtitle(
+    artist: String,
+    album: String,
+    unknownArtist: String,
+    unknownAlbum: String,
+): String = "${artist.ifBlank { unknownArtist }} · ${album.ifBlank { unknownAlbum }}"
 
 /** History bucket used by the Recently played screen (local calendar dates). */
 enum class HistoryGroup { TODAY, YESTERDAY, THIS_WEEK, EARLIER }

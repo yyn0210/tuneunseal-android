@@ -114,7 +114,6 @@
     <string name="library_empty_artists">No artists yet</string>
     <string name="library_empty_artists_desc">Artists are grouped automatically after importing local music.</string>
     <string name="library_scanning">Scanning…</string>
-    <string name="library_scanning_found">Scanning… %1$d found</string>
     <string name="scanning_please_wait">Scanning, please wait</string>
     <string name="library_scan_complete">Local library refreshed: %1$d songs, %2$d skipped</string>
     <string name="album_detail_empty">No songs in this album</string>
@@ -311,5 +310,4 @@
     <string name="tag_source_folder_readonly">Source: %1$s · Read-only</string>
     <string name="tag_meta_with_size">%1$s · %2$s · Duration %3$s</string>
     <string name="library_scan_complete_added">Local library refreshed: %1$d songs (%2$d new), %3$d skipped</string>
-    <string name="playlist_name_spinner">Saving…</string>
 </resources>

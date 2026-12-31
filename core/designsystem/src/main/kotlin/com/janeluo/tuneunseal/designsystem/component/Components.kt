@@ -78,6 +78,7 @@ import com.janeluo.tuneunseal.designsystem.format.Formatters
 import com.janeluo.tuneunseal.designsystem.model.AlbumUiModel
 import com.janeluo.tuneunseal.designsystem.model.ArtistUiModel
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
+import com.janeluo.tuneunseal.designsystem.model.formatTrackSubtitle
 import com.janeluo.tuneunseal.model.PlaylistLogic
 import com.janeluo.tuneunseal.model.PlaylistNameError
 import com.janeluo.tuneunseal.designsystem.theme.TabularNumberStyle
@@ -196,6 +197,13 @@ fun TrackRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = TuneUnsealDimens.trackRowMinHeight)
+            .background(
+                if (selected == true) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)
+                } else {
+                    Color.Transparent
+                },
+            )
             .then(interactionModifier)
             .semantics(mergeDescendants = true) {}
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -926,8 +934,9 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
 
 /** Localized "artist · album" subtitle; blank fields resolve to string resources. */
 @Composable
-fun TrackUiModel.localizedSubtitle(): String {
-    val artistLabel = artist.ifBlank { stringResource(R.string.unknown_artist) }
-    val albumLabel = album.ifBlank { stringResource(R.string.unknown_album) }
-    return "$artistLabel · $albumLabel"
-}
+fun TrackUiModel.localizedSubtitle(): String = formatTrackSubtitle(
+    artist = artist,
+    album = album,
+    unknownArtist = stringResource(R.string.unknown_artist),
+    unknownAlbum = stringResource(R.string.unknown_album),
+)

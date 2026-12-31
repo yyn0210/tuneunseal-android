@@ -295,32 +295,27 @@ private fun ShortcutsGrid(
             onClick = onOpenFavorites,
         ),
     )
-    // Expanded windows fit all four shortcuts in one row; compact stays 2x2.
-    if (widthClass() == WidthClass.EXPANDED) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            shortcuts.forEach { shortcut ->
-                ShortcutCard(
-                    icon = shortcut.icon,
-                    title = shortcut.title,
-                    subtitle = shortcut.subtitle,
-                    onClick = shortcut.onClick,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            shortcuts.chunked(2).forEach { rowShortcuts ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    rowShortcuts.forEach { shortcut ->
-                        ShortcutCard(
-                            icon = shortcut.icon,
-                            title = shortcut.title,
-                            subtitle = shortcut.subtitle,
-                            onClick = shortcut.onClick,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+    // Compact 2x2; medium 3 columns (Adaptive(160dp) equivalent); expanded 4 in one row.
+    val columns = when (widthClass()) {
+        WidthClass.EXPANDED -> 4
+        WidthClass.MEDIUM -> 3
+        WidthClass.COMPACT -> 2
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        shortcuts.chunked(columns).forEach { rowShortcuts ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                rowShortcuts.forEach { shortcut ->
+                    ShortcutCard(
+                        icon = shortcut.icon,
+                        title = shortcut.title,
+                        subtitle = shortcut.subtitle,
+                        onClick = shortcut.onClick,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                // Keep the last partial row aligned to the same column width.
+                repeat(columns - rowShortcuts.size) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }

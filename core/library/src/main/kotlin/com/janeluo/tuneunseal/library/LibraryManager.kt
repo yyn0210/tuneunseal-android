@@ -499,7 +499,6 @@ class LibraryManager internal constructor(
                 null
             }
             if (sidecarEntry != null) {
-                hasLrc = true
                 sidecarLyrics = try {
                     val bytes = docIo.readBytes(sidecarEntry.uri)
                     val text = bytes.decodeUtf8OrNull(0, bytes.size)
@@ -507,6 +506,7 @@ class LibraryManager internal constructor(
                 } catch (_: Exception) {
                     null
                 }
+                hasLrc = sidecarLyrics != null
             }
         }
         val roots = store.loadLibrary().roots

@@ -70,13 +70,13 @@ import com.janeluo.tuneunseal.designsystem.component.PlaylistNameDialog
 import com.janeluo.tuneunseal.designsystem.component.SelectionTopAppBar
 import com.janeluo.tuneunseal.designsystem.component.SkeletonRow
 import com.janeluo.tuneunseal.designsystem.component.TrackRow
+import com.janeluo.tuneunseal.designsystem.component.localizedSubtitle
 import com.janeluo.tuneunseal.designsystem.component.pageHorizontalPadding
 import com.janeluo.tuneunseal.designsystem.component.rememberTrackSelectionState
 import com.janeluo.tuneunseal.designsystem.component.totalDurationLabel
 import com.janeluo.tuneunseal.designsystem.format.Formatters
 import com.janeluo.tuneunseal.designsystem.model.PlaylistUiModel
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
-import com.janeluo.tuneunseal.designsystem.model.subtitle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -586,7 +586,7 @@ private fun AddTrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = track.subtitle(),
+                text = track.localizedSubtitle(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

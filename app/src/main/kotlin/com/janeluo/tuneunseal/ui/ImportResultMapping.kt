@@ -22,23 +22,32 @@ object ImportResultMapping {
         val encryptedIssues = report.issues.count { it.kind == ScanIssueKind.ENCRYPTED_FORMAT }
         val encrypted = maxOf(encryptedSkip, encryptedIssues)
         val unsupportedExplicit = report.skippedReasons[ScanSkipReason.UNSUPPORTED_FORMAT] ?: 0
-        val otherSkip = (report.skipped - encrypted - unsupportedExplicit).coerceAtLeast(0)
-        val unsupported = unsupportedExplicit + otherSkip
-        val skippedReasons = buildList {
-            if (encrypted > 0) add(ReasonCount(ImportReason.ENCRYPTED_FORMAT, encrypted))
-            if (unsupported > 0) add(ReasonCount(ImportReason.UNSUPPORTED_FORMAT, unsupported))
-        }
+        val unexplainedSkip = (report.skipped - encrypted - unsupportedExplicit).coerceAtLeast(0)
 
         // Encrypted files are reported as skipped (and as an informational
         // issue for folders); they are not failures.
         val failures = report.issues.filterNot { it.kind == ScanIssueKind.ENCRYPTED_FORMAT }
-        val missing = failures.count { it.kind == ScanIssueKind.FILE_MISSING }
+        val missingIssues = failures.count { it.kind == ScanIssueKind.FILE_MISSING }
         val permission = failures.count { it.kind == ScanIssueKind.PERMISSION_DENIED }
         val otherFailures = failures.count {
             it.kind != ScanIssueKind.FILE_MISSING && it.kind != ScanIssueKind.PERMISSION_DENIED
         }
+        // Single-file imports count missing/read-failed selections in `skipped`
+        // as well as `issues` (desktop add_files semantics). Attribute those
+        // skipped entries to their real reasons instead of "unsupported format".
+        val skippedMissing = minOf(missingIssues, unexplainedSkip)
+        val skippedReadFailed = minOf(otherFailures, unexplainedSkip - skippedMissing)
+        val otherSkip = unexplainedSkip - skippedMissing - skippedReadFailed
+        val skippedReasons = buildList {
+            if (encrypted > 0) add(ReasonCount(ImportReason.ENCRYPTED_FORMAT, encrypted))
+            if (unsupportedExplicit + otherSkip > 0) {
+                add(ReasonCount(ImportReason.UNSUPPORTED_FORMAT, unsupportedExplicit + otherSkip))
+            }
+            if (skippedMissing > 0) add(ReasonCount(ImportReason.MISSING_FILE, skippedMissing))
+            if (skippedReadFailed > 0) add(ReasonCount(ImportReason.READ_FAILED, skippedReadFailed))
+        }
         val failureReasons = buildList {
-            if (missing > 0) add(ReasonCount(ImportReason.MISSING_FILE, missing))
+            if (missingIssues > 0) add(ReasonCount(ImportReason.MISSING_FILE, missingIssues))
             if (permission > 0) add(ReasonCount(ImportReason.PERMISSION_DENIED, permission))
             if (otherFailures > 0) add(ReasonCount(ImportReason.READ_FAILED, otherFailures))
         }

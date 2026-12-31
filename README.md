@@ -59,7 +59,7 @@ today.
   playlist context), add-to-playlist sheet, import source/result sheets, and SAF folder/multi-file
   and M3U import/export flows. Multi-select survives rotation via `rememberSaveable`, prunes removed
   IDs and hides the bottom bar/rail while active. `core:designsystem` has 14 JVM tests and `app` has
-  11; 228 JVM unit tests total across all modules
+  15; 232 JVM unit tests total across all modules
 - Release builds are **unsigned** in M0 (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and its
   regression tests
@@ -109,7 +109,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 228 total)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 232 total)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host

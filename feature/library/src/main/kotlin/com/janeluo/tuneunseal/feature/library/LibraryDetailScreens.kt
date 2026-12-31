@@ -225,7 +225,7 @@ fun AlbumDetailScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = album.artist,
+                                text = album.artist.ifBlank { stringResource(R.string.unknown_artist) },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

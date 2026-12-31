@@ -108,6 +108,28 @@ class ImportResultMappingTest {
     }
 
     @Test
+    fun single_file_missing_skip_is_not_reported_as_unsupported_format() {
+        val report = ScanReport(
+            tracks = emptyList(),
+            skipped = 1,
+            issues = listOf(ScanIssue(ScanIssueKind.FILE_MISSING, "文件不存在：a.mp3")),
+            skippedReasons = emptyMap(),
+        )
+        val ui = ImportResultMapping.fromScan(5L, report)
+        assertEquals(1, ui.skipped)
+        assertEquals(1, ui.failed)
+        assertEquals(
+            listOf(ImportReason.MISSING_FILE to 1),
+            ui.skippedReasons.map { it.reason to it.count },
+        )
+        assertEquals(
+            listOf(ImportReason.MISSING_FILE to 1),
+            ui.failureReasons.map { it.reason to it.count },
+        )
+        assertFalse(ui.skippedReasons.any { it.reason == ImportReason.UNSUPPORTED_FORMAT })
+    }
+
+    @Test
     fun scan_report_does_not_depend_on_localized_message_prefixes() {
         val report = ScanReport(
             tracks = emptyList(),

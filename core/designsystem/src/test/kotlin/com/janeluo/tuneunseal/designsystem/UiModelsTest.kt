@@ -9,7 +9,7 @@ import com.janeluo.tuneunseal.designsystem.model.buildAlbumUiModels
 import com.janeluo.tuneunseal.designsystem.model.buildArtistUiModels
 import com.janeluo.tuneunseal.designsystem.model.buildPlaylistUiModels
 import com.janeluo.tuneunseal.designsystem.model.searchLibrary
-import com.janeluo.tuneunseal.designsystem.model.subtitle
+import com.janeluo.tuneunseal.designsystem.model.formatTrackSubtitle
 import com.janeluo.tuneunseal.model.Playlist
 import com.janeluo.tuneunseal.model.Track
 import org.junit.Assert.assertEquals
@@ -55,7 +55,19 @@ class UiModelsTest {
         // Models stay language-neutral: blank fields are localized by the UI.
         assertEquals("", ui.displayArtist)
         assertEquals(" ", ui.displayAlbum)
-        assertEquals(" ·  ", ui.subtitle())
+        // Empty and whitespace-only fields both fall back to localized labels.
+        assertEquals(
+            "Unknown artist · Unknown album",
+            formatTrackSubtitle(ui.artist, ui.album, "Unknown artist", "Unknown album"),
+        )
+        assertEquals(
+            "未知歌手 · 未知专辑",
+            formatTrackSubtitle("", "", "未知歌手", "未知专辑"),
+        )
+        assertEquals(
+            "Zed · Beta",
+            formatTrackSubtitle("Zed", "Beta", "Unknown artist", "Unknown album"),
+        )
         assertEquals("cover.jpg", ui.coverPath)
         assertEquals("歌词", ui.lyrics)
         assertTrue(ui.isFavorite)

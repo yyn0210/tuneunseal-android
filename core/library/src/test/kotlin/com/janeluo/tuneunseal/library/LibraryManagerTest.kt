@@ -337,7 +337,7 @@ class LibraryManagerTest {
             manager.addTree(treeRoot).get(5, TimeUnit.SECONDS)
             val track = store.loadLibrary().tracks.first { it.path == uri }
             val inspected = manager.inspectTrack(track.copy(lyrics = "embedded"))
-            assertTrue(inspected.hasSidecarLrc)
+            assertFalse(inspected.hasSidecarLrc)
             assertEquals(LyricsSource.EMBEDDED, inspected.lyricsSource)
             assertEquals("embedded", inspected.lyrics)
         } finally {

@@ -98,6 +98,7 @@ fun TagEditScreen(
     var attemptedSave by rememberSaveable(track?.id) { mutableStateOf(false) }
     var showDiscard by rememberSaveable { mutableStateOf(false) }
     var wasSaving by rememberSaveable(track?.id) { mutableStateOf(false) }
+    var errorClearedFor by rememberSaveable { mutableStateOf<String?>(null) }
     val titleFocus = remember { FocusRequester() }
     val pagePadding = pageHorizontalPadding()
 
@@ -117,8 +118,14 @@ fun TagEditScreen(
         if (wasSaving && !saving && saveError == null) onSaved()
         wasSaving = saving
     }
+    // Clear a stale error when entering a different track, but keep the
+    // ViewModel-owned save failure visible across rotation/recreation.
     LaunchedEffect(track?.id) {
-        onClearSaveError()
+        val id = track?.id ?: return@LaunchedEffect
+        if (errorClearedFor != id) {
+            onClearSaveError()
+            errorClearedFor = id
+        }
     }
 
     val requestBack: () -> Unit = {

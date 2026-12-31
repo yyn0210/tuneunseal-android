@@ -114,7 +114,6 @@
     <string name="library_empty_artists">还没有歌手</string>
     <string name="library_empty_artists_desc">导入本地音乐后，歌手会自动归类显示。</string>
     <string name="library_scanning">正在扫描…</string>
-    <string name="library_scanning_found">正在扫描… 已发现 %1$d 首</string>
     <string name="scanning_please_wait">正在扫描，请稍候</string>
     <string name="library_scan_complete">已刷新本地曲库：共 %1$d 首，跳过 %2$d 首</string>
     <string name="album_detail_empty">专辑中暂无歌曲</string>
@@ -311,5 +310,4 @@
     <string name="tag_source_folder_readonly">来源：%1$s · 只读</string>
     <string name="tag_meta_with_size">%1$s · %2$s · 时长 %3$s</string>
     <string name="library_scan_complete_added">已刷新本地曲库：共 %1$d 首（新增 %2$d 首），跳过 %3$d 首</string>
-    <string name="playlist_name_spinner">正在保存…</string>
 </resources>

@@ -80,7 +80,6 @@ fun LibraryScreen(
     loading: Boolean,
     loadError: Boolean,
     scanning: Boolean,
-    scanningFound: Int,
     onRetry: () -> Unit,
     onSearch: () -> Unit,
     onImportMusic: () -> Unit,
@@ -231,11 +230,7 @@ fun LibraryScreen(
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = if (scanningFound > 0) {
-                                stringResource(R.string.library_scanning_found, scanningFound)
-                            } else {
-                                stringResource(R.string.library_scanning)
-                            },
+                            text = stringResource(R.string.library_scanning),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -250,19 +245,25 @@ fun LibraryScreen(
                     retryLabel = stringResource(R.string.action_retry),
                     onRetry = onRetry,
                 )
-                selection.isActive -> LazyColumn(
-                    state = songsListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    items(tracks, key = { it.id }) { track ->
-                        val selected = selection.isSelected(track.id)
-                        TrackRow(
-                            track = track,
-                            selected = selected,
-                            onClick = { selection.toggle(track.id) },
-                            onLongClick = { selection.toggle(track.id) },
-                        )
+                selection.isActive -> CenteredContent {
+                    LazyColumn(
+                        state = songsListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = pagePadding,
+                            end = pagePadding,
+                            bottom = 16.dp,
+                        ),
+                    ) {
+                        items(tracks, key = { it.id }) { track ->
+                            val selected = selection.isSelected(track.id)
+                            TrackRow(
+                                track = track,
+                                selected = selected,
+                                onClick = { selection.toggle(track.id) },
+                                onLongClick = { selection.toggle(track.id) },
+                            )
+                        }
                     }
                 }
                 tab == 0 -> {
