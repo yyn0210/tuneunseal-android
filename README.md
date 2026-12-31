@@ -4,29 +4,35 @@ Android baseline for TuneUnseal: a local-first music player and tool that does *
 content, audio source, third-party protocol or decryption/export capability. Online search is provided
 only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host permissions.
 
-This repository is at **M0 — project baseline plus M1-A persistent core and M1-B local library data
-layer**: a multi-module Gradle skeleton, a single-Activity Compose shell, compliance baseline
-documents, CI, a recorded Chicory/ART spike, (M1-A) the domain models, JSON persistence kernel and
-playlist CRUD in `core/model` and `core/store`, and (M1-B) SAF library scanning/import, metadata
-parsing, tag edit writeback, cover cache and M3U/M3U8 import/export in `core/library`. M1-C Compose
-pages, playback (M2+) and plugin runtime integration (M4+) are not implemented yet. The full Android
-plan lives in the PRODUCT-122 alignment plan; this README describes only what exists in this
-repository today.
+This repository is at **M1 — local library milestone (M0 baseline + M1-A persistent core + M1-B
+local library data layer + M1-C Compose local library UI)**: a multi-module Gradle skeleton, a
+single-Activity Compose shell, compliance baseline documents, CI, a recorded Chicory/ART spike,
+(M1-A) domain models, JSON persistence kernel and playlist CRUD in `core/model` and `core/store`,
+(M1-B) SAF library scanning/import, metadata parsing, tag edit writeback, cover cache and M3U/M3U8
+import/export in `core/library`, and (M1-C) shared design tokens/components in
+`core/designsystem` plus the Home, local library (songs/albums/artists/recent/favorites), playlists,
+global search and tag editor pages hosted by `app`. Playback/queue (M2+), lyrics/DSP (M3+), plugin
+runtime UI (M4+) and online search/download (M5+) are not implemented yet. The full Android plan
+lives in the PRODUCT-122 alignment plan; this README describes only what exists in this repository
+today.
 
-## Status and scope (M0 baseline + M1-A)
+## Status and scope (M0 baseline + M1-A/B/C)
 
 - Application ID / package: `com.janeluo.tuneunseal`
 - Device range: `minSdk 28` (Android 9+), `targetSdk 36`, `compileSdk 36`; arm64-v8a physical devices
   and x86_64 emulators; JDK 17, Gradle 8.14.3, AGP 8.13.2, Kotlin 2.2.21
-- UI: single `MainActivity` with a Compose Material 3 placeholder screen (dark/light theme)
-- Modules: 8 `core/*` + 11 `feature/*` + `app` (all wired, feature code intentionally empty)
+- UI: single `MainActivity` with a Compose Material 3 shell (dark/light theme, English +
+  `values-zh-rCN` resources); M1-C local library screens are implemented (`feature/home`,
+  `feature/library`, `feature/playlists`, `feature/search`); the remaining feature modules stay
+  placeholders until their milestones
+- Modules: 9 `core/*` (incl. `core:designsystem`) + 11 `feature/*` + `app` (all wired)
 - Build logic: convention plugins in `build-logic/`, version catalog in `gradle/libs.versions.toml`
 - Plugin runtime: `core/plugin-host` implements ABI v2 on **Chicory 1.7.5** with full `WasiPreview1`
 - M1-A persistent core (`core/model`, `core/store`): desktop v0.6.1-compatible JSON schemas for
   `settings.json`, `library.json`, `playlists.json`, `favorites.json`, `history.json`, `session.json`,
   `lyric_offsets.json`, `plugin-config/<id>.json`, `plugin-permissions/<id>.json`; atomic/corrupt-safe
   `JsonStore`; playlist/favorites/history pure logic and persisted CRUD; 101 JVM unit tests
-  (`core/model` 35, `core/store` 66); differences documented in
+  (`core/model` 37, `core/store` 68); differences documented in
   [`docs/parity-differences.md`](docs/parity-differences.md)
 - M1-B local library data layer (`core/library`): SAF tree scanning with a persisted tree grant and
   recursive walk, plus `ACTION_OPEN_DOCUMENT` multi-file imports whose per-document read grants are
@@ -38,10 +44,22 @@ repository today.
   same-directory `.lrc` priority; `cacheDir/covers/` cover cache; temp → verify → replace/rename tag
   writeback with rollback and sidecar `.lrc` sync (preserves unmanaged ID3v2 frames and existing
   covers, re-encoding ID3v2.4 text frames to v2.3; AAC/AIFF/AIF/ALAC rejected); extension-only
-  encrypted container skip; M3U/M3U8 import/export with `content://` URI lines (D-M3U); 82 JVM unit
-  tests in `core:library` (198 total
-  across all modules); differences and desktop-test parity in
+  encrypted container skip; M3U/M3U8 import/export with `content://` URI lines (D-M3U); read-only
+  editability/inspection helpers (encrypted/unsupported/missing/not-in-tree/read-only/editable,
+  size, local source label, `.lrc` vs embedded lyrics source) and structured scan/M3U skip reasons;
+  86 JVM unit tests in `core:library`; differences and desktop-test parity in
   [`docs/parity-differences.md`](docs/parity-differences.md)
+- M1-C local library UI (`core:designsystem` + `feature/home`, `feature/library`,
+  `feature/playlists`, `feature/search` + `app`): design tokens (dark/light schemes, typography,
+  spacing, shapes), reusable components (TrackRow with checkbox/toggleable selection semantics,
+  sheets, dialogs, empty/error/loading states, responsive helpers), and the M1 page set — Home,
+  local songs/albums/artists, album/artist detail, Recent (grouped Today / Yesterday / This week /
+  Earlier), Favorites, global search, playlists list/detail/add-tracks, tag editor with read-only
+  info card and discard/save flow, track action sheet (including single remove-from-playlist in
+  playlist context), add-to-playlist sheet, import source/result sheets, and SAF folder/multi-file
+  and M3U import/export flows. Multi-select survives rotation via `rememberSaveable`, prunes removed
+  IDs and hides the bottom bar/rail while active. `core:designsystem` has 14 JVM tests and `app` has
+  15; 232 JVM unit tests total across all modules
 - Release builds are **unsigned** in M0 (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and its
   regression tests
@@ -67,14 +85,15 @@ core/
   model/                     M1-A domain models, settings/session/playlist rules, plugin schemas
   store/                     M1-A JSON persistence kernel (JsonStore, Store, field-level codecs)
   library/                   M1-B SAF library scan/import, metadata, tag writeback, covers, M3U
+  designsystem/              M1-C design tokens, shared components, UI models/formatters, en/zh strings
   playback/                  Media3 playback engine (M2+)
   plugin-host/               Chicory 1.7.5 WASM plugin runtime + ABI v2 host (spike validated)
   online/                    Online search orchestration (M5+)
   update/                    Signed update checker/installer (M6+)
   legal/                     Legal documents and first-run gate (M7)
 feature/
-  home, library, playlists, search, player, lyrics, equalizer,
-  online, plugins, settings, update
+  home, library, playlists, search          M1-C Compose pages
+  player, lyrics, equalizer, online, plugins, settings, update    placeholders (later milestones)
 build-logic/                 Convention plugins (application/library/library+compose)
 gradle/libs.versions.toml    Version catalog
 tools/                       third-party notices generator + fail-closed sensitive scan + scan tests
@@ -90,8 +109,8 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; core:model 35, core:store 66, core:library 82)
-./gradlew lintDebug                   # Android Lint (all modules; 0 errors in M0)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 232 total)
+./gradlew lintDebug                   # Android Lint (all modules; 0 errors)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
 ./gradlew clean assembleDebug testDebugUnitTest lintDebug sbom
@@ -187,7 +206,8 @@ instrumentation.
 - `PRIVACY.md`, `TERMS.md`, `COPYRIGHT.md`, `TAKEDOWN.md`, `SECURITY.md` adapted from desktop v0.6.1 with
   an explicit **Android 移植说明 / TODO(Android)** block. These are M0 baselines, not final legal text;
   M7 must review and re-version them.
-- `THIRD_PARTY_NOTICES.md` generated by `tools/generate_third_party_notices.py` from CycloneDX SBOMs.
+- `THIRD_PARTY_NOTICES.md` generated by `tools/generate_third_party_notices.py` from CycloneDX SBOMs
+  (currently 127 components; `--check` fails on drift or missing licenses).
 - `tools/sensitive_scan.py` fails closed on `.tupkg`/plugin ZIP/`plugin.wasm` artifacts, keystores/private
   keys, `.env`, `local.properties`, WASM outside the synthetic fixture allowlist, high-signal tokens,
   private repository/path markers and local absolute paths. It scans every text file including Markdown

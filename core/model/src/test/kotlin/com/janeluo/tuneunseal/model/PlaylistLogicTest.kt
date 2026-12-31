@@ -258,4 +258,54 @@ class PlaylistLogicTest {
         assertEquals(60, PlaylistLogic.charCount(emojiUnique))
         assertTrue(emojiUnique.endsWith(" (2)"))
     }
+
+    @Test
+    fun validatePlaylistName_matches_creation_rules() {
+        val playlists = listOf(
+            playlist("pl-1", "Road Trip"),
+            playlist("pl-2", "华语收藏"),
+        )
+        // Null means valid.
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "  新歌单  "))
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "road trip", excludeId = "pl-1"))
+        assertEquals(PlaylistNameError.EMPTY, PlaylistLogic.validatePlaylistName(playlists, "   "))
+        assertEquals(PlaylistNameError.TOO_LONG, PlaylistLogic.validatePlaylistName(playlists, "a".repeat(61)))
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "a".repeat(60)))
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "\uD83C\uDFB5".repeat(60)))
+        assertEquals(PlaylistNameError.DUPLICATE, PlaylistLogic.validatePlaylistName(playlists, " road trip "))
+        assertEquals(
+            PlaylistNameError.DUPLICATE,
+            PlaylistLogic.validatePlaylistName(playlists, "华语收藏", excludeId = "other"),
+        )
+        // Excluding self allows keeping the same name (rename no-op).
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "华语收藏", excludeId = "pl-2"))
+    }
+
+    @Test
+    fun validatePlaylistNameAgainstNames_and_length_share_ui_rules() {
+        val names = listOf("Road Trip", "华语收藏")
+        assertEquals(null, PlaylistLogic.validatePlaylistNameAgainstNames(names, "  新歌单  "))
+        assertEquals(PlaylistNameError.EMPTY, PlaylistLogic.validatePlaylistNameAgainstNames(names, "   "))
+        assertEquals(
+            PlaylistNameError.TOO_LONG,
+            PlaylistLogic.validatePlaylistNameAgainstNames(names, "a".repeat(61)),
+        )
+        assertEquals(null, PlaylistLogic.validatePlaylistNameAgainstNames(names, "a".repeat(60)))
+        assertEquals(PlaylistNameError.DUPLICATE, PlaylistLogic.validatePlaylistNameAgainstNames(names, " road trip "))
+        assertEquals(
+            PlaylistNameError.DUPLICATE,
+            PlaylistLogic.validatePlaylistNameAgainstNames(names, "华语收藏"),
+        )
+        // Callers exclude the renamed playlist's own name before calling.
+        assertEquals(
+            null,
+            PlaylistLogic.validatePlaylistNameAgainstNames(
+                names.filterNot { it == "华语收藏" },
+                "华语收藏",
+            ),
+        )
+        assertEquals(0, PlaylistLogic.playlistNameLength("   "))
+        assertEquals(3, PlaylistLogic.playlistNameLength("  新歌单  "))
+        assertEquals(60, PlaylistLogic.playlistNameLength("\uD83C\uDFB5".repeat(60)))
+    }
 }

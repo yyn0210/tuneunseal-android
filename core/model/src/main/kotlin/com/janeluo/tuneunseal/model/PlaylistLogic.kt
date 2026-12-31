@@ -11,6 +11,20 @@ const val MAX_HISTORY_ITEMS: Int = 100
 /** Default base name used when an imported playlist has no usable name. */
 const val DEFAULT_IMPORTED_PLAYLIST_NAME: String = "导入的歌单"
 
+/** Validation failure code for a playlist name (UI maps to localized resources). */
+enum class PlaylistNameError {
+    EMPTY,
+    TOO_LONG,
+    DUPLICATE,
+}
+
+/** Data-layer Chinese message for a validation code (kept for CoreError parity). */
+fun playlistNameErrorMessage(error: PlaylistNameError): String = when (error) {
+    PlaylistNameError.EMPTY -> "歌单名称不能为空"
+    PlaylistNameError.TOO_LONG -> "歌单名称不能超过 $MAX_PLAYLIST_NAME_CHARS 个字符"
+    PlaylistNameError.DUPLICATE -> "已存在同名歌单"
+}
+
 /**
  * Pure playlist, favorites, history and library search operations.
  *
@@ -50,17 +64,11 @@ object PlaylistLogic {
         name: String,
         createdAtMs: Long,
     ): Playlist {
+        val error = validatePlaylistName(playlists, name)
+        if (error != null) {
+            throw CoreError.InvalidInput(playlistNameErrorMessage(error))
+        }
         val trimmed = name.trim()
-        if (trimmed.isEmpty()) {
-            throw CoreError.InvalidInput("歌单名称不能为空")
-        }
-        if (charCount(trimmed) > MAX_PLAYLIST_NAME_CHARS) {
-            throw CoreError.InvalidInput("歌单名称不能超过 $MAX_PLAYLIST_NAME_CHARS 个字符")
-        }
-        val lower = trimmed.lowercase(Locale.ROOT)
-        if (playlists.any { it.name.trim().lowercase(Locale.ROOT) == lower }) {
-            throw CoreError.InvalidInput("已存在同名歌单")
-        }
         val playlist = Playlist(
             id = nextPlaylistId(playlists),
             name = trimmed,
@@ -70,6 +78,43 @@ object PlaylistLogic {
         playlists.add(playlist)
         return playlist
     }
+
+    /**
+     * Validate a playlist name using the same rules as create/rename and
+     * return a structured error code, or null when valid. [excludeId] is the
+     * playlist being renamed (excluded from duplicate checks). Both the data
+     * layer and the UI dialog call this single source of truth.
+     */
+    fun validatePlaylistName(
+        playlists: List<Playlist>,
+        name: String,
+        excludeId: String? = null,
+    ): PlaylistNameError? =
+        validatePlaylistNameAgainstNames(
+            existingNames = playlists.filter { it.id != excludeId }.map { it.name },
+            name = name,
+        )
+
+    /**
+     * Same validation rules against plain existing names (used by the UI
+     * dialog so it shares one rule source with create/rename).
+     */
+    fun validatePlaylistNameAgainstNames(
+        existingNames: List<String>,
+        name: String,
+    ): PlaylistNameError? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return PlaylistNameError.EMPTY
+        if (charCount(trimmed) > MAX_PLAYLIST_NAME_CHARS) return PlaylistNameError.TOO_LONG
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (existingNames.any { it.trim().lowercase(Locale.ROOT) == lower }) {
+            return PlaylistNameError.DUPLICATE
+        }
+        return null
+    }
+
+    /** Unicode code-point length of a trimmed playlist name (UI counter). */
+    fun playlistNameLength(name: String): Int = charCount(name.trim())
 
     /** Delete a playlist by ID. Returns true if one was removed. */
     fun deletePlaylist(playlists: MutableList<Playlist>, id: String): Boolean =
@@ -92,17 +137,11 @@ object PlaylistLogic {
         if (index < 0) {
             throw CoreError.NotFound("歌单不存在：$playlistId")
         }
+        val error = validatePlaylistName(playlists, newName, playlistId)
+        if (error != null) {
+            throw CoreError.InvalidInput(playlistNameErrorMessage(error))
+        }
         val trimmed = newName.trim()
-        if (trimmed.isEmpty()) {
-            throw CoreError.InvalidInput("歌单名称不能为空")
-        }
-        if (charCount(trimmed) > MAX_PLAYLIST_NAME_CHARS) {
-            throw CoreError.InvalidInput("歌单名称不能超过 $MAX_PLAYLIST_NAME_CHARS 个字符")
-        }
-        val lower = trimmed.lowercase(Locale.ROOT)
-        if (playlists.any { it.id != playlistId && it.name.trim().lowercase(Locale.ROOT) == lower }) {
-            throw CoreError.InvalidInput("已存在同名歌单")
-        }
         val renamed = playlists[index].copy(name = trimmed)
         playlists[index] = renamed
         return renamed

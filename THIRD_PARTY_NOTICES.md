@@ -10,7 +10,7 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 
 | License | Components |
 | --- | ---: |
-| Apache-2.0 | 114 |
+| Apache-2.0 | 127 |
 
 ## Components
 
@@ -37,6 +37,10 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `androidx.compose.foundation:foundation-android` | 1.10.0 | Apache-2.0 |
 | `androidx.compose.foundation:foundation-layout` | 1.10.0 | Apache-2.0 |
 | `androidx.compose.foundation:foundation-layout-android` | 1.10.0 | Apache-2.0 |
+| `androidx.compose.material:material-icons-core` | 1.7.8 | Apache-2.0 |
+| `androidx.compose.material:material-icons-core-android` | 1.7.8 | Apache-2.0 |
+| `androidx.compose.material:material-icons-extended` | 1.7.8 | Apache-2.0 |
+| `androidx.compose.material:material-icons-extended-android` | 1.7.8 | Apache-2.0 |
 | `androidx.compose.material:material-ripple` | 1.10.0 | Apache-2.0 |
 | `androidx.compose.material:material-ripple-android` | 1.10.0 | Apache-2.0 |
 | `androidx.compose.material3:material3` | 1.4.0 | Apache-2.0 |
@@ -89,11 +93,19 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `androidx.lifecycle:lifecycle-runtime-ktx-android` | 2.9.4 | Apache-2.0 |
 | `androidx.lifecycle:lifecycle-viewmodel` | 2.9.4 | Apache-2.0 |
 | `androidx.lifecycle:lifecycle-viewmodel-android` | 2.9.4 | Apache-2.0 |
+| `androidx.lifecycle:lifecycle-viewmodel-compose` | 2.9.4 | Apache-2.0 |
+| `androidx.lifecycle:lifecycle-viewmodel-compose-android` | 2.9.4 | Apache-2.0 |
 | `androidx.lifecycle:lifecycle-viewmodel-ktx` | 2.9.4 | Apache-2.0 |
 | `androidx.lifecycle:lifecycle-viewmodel-savedstate` | 2.9.4 | Apache-2.0 |
 | `androidx.lifecycle:lifecycle-viewmodel-savedstate-android` | 2.9.4 | Apache-2.0 |
 | `androidx.loader:loader` | 1.0.0 | Apache-2.0 |
 | `androidx.localbroadcastmanager:localbroadcastmanager` | 1.0.0 | Apache-2.0 |
+| `androidx.navigation:navigation-common` | 2.9.8 | Apache-2.0 |
+| `androidx.navigation:navigation-common-android` | 2.9.8 | Apache-2.0 |
+| `androidx.navigation:navigation-compose` | 2.9.8 | Apache-2.0 |
+| `androidx.navigation:navigation-compose-android` | 2.9.8 | Apache-2.0 |
+| `androidx.navigation:navigation-runtime` | 2.9.8 | Apache-2.0 |
+| `androidx.navigation:navigation-runtime-android` | 2.9.8 | Apache-2.0 |
 | `androidx.navigationevent:navigationevent` | 1.0.2 | Apache-2.0 |
 | `androidx.navigationevent:navigationevent-android` | 1.0.2 | Apache-2.0 |
 | `androidx.navigationevent:navigationevent-compose` | 1.0.2 | Apache-2.0 |
@@ -120,6 +132,7 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `org.jetbrains:annotations` | 13.0 | Apache-2.0 |
 | `org.jetbrains:annotations` | 23.0.0 | Apache-2.0 |
 | `org.jetbrains.kotlin:kotlin-stdlib` | 2.2.21 | Apache-2.0 |
+| `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.2.21 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.9.0 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.9.0 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.9.0 | Apache-2.0 |

@@ -9,11 +9,35 @@ import com.janeluo.tuneunseal.model.isSupportedExtension
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
+/** Structured category of a scan/import error (UI maps codes, never message prefixes). */
+enum class ScanIssueKind {
+    ROOT_MISSING,
+    READ_DIR_FAILED,
+    ENCRYPTED_FORMAT,
+    FILE_MISSING,
+    UNSUPPORTED_FORMAT,
+    PERMISSION_DENIED,
+    OTHER,
+}
+
+/** One structured scan/import issue; [message] stays the human-readable data-layer detail. */
+data class ScanIssue(val kind: ScanIssueKind, val message: String)
+
+/** Structured skip reason counts for scan/import, complementing [ScanReport.skipped]. */
+enum class ScanSkipReason {
+    ENCRYPTED_FORMAT,
+    UNSUPPORTED_FORMAT,
+}
+
 /** Result of scanning one root folder or a set of single files. */
 data class ScanReport(
     val tracks: List<Track> = emptyList(),
     val skipped: Int = 0,
     val errors: List<String> = emptyList(),
+    /** Structured equivalents of [errors]; UI must classify by [ScanIssue.kind]. */
+    val issues: List<ScanIssue> = emptyList(),
+    /** Structured skip reason breakdown; sums never exceed [skipped]. */
+    val skippedReasons: Map<ScanSkipReason, Int> = emptyMap(),
 )
 
 /** Updated library snapshot plus the scan/import report that produced it. */
@@ -57,11 +81,17 @@ class LibraryEngine(
      */
     fun scanRoot(rootUri: String): ScanReport {
         if (!safeExists(rootUri) || !safeIsDirectory(rootUri)) {
-            return ScanReport(errors = listOf("文件夹不存在：$rootUri"))
+            val message = "文件夹不存在：$rootUri"
+            return ScanReport(
+                errors = listOf(message),
+                issues = listOf(ScanIssue(ScanIssueKind.ROOT_MISSING, message)),
+            )
         }
         val tracks = ArrayList<Track>()
-        val errors = ArrayList<String>()
+        val issues = ArrayList<ScanIssue>()
         var skipped = 0
+        var encryptedSkipped = 0
+        var unsupportedSkipped = 0
         val stack = ArrayDeque<String>()
         stack.addLast(rootUri)
         while (stack.isNotEmpty()) {
@@ -69,7 +99,9 @@ class LibraryEngine(
             val children = try {
                 docIo.listChildren(dir)
             } catch (e: Exception) {
-                errors.add("读取目录失败 $dir：${e.message ?: "未知错误"}")
+                issues.add(
+                    ScanIssue(ScanIssueKind.READ_DIR_FAILED, "读取目录失败 $dir：${e.message ?: "未知错误"}"),
+                )
                 continue
             }
             for (entry in children) {
@@ -80,22 +112,40 @@ class LibraryEngine(
                 val ext = extensionOf(entry.name)
                 if (ext.isEmpty()) {
                     skipped += 1
+                    unsupportedSkipped += 1
                     continue
                 }
                 if (isEncryptedAudioExtension(ext)) {
                     // Compliance red line: never read or cache encrypted files.
                     skipped += 1
-                    errors.add("不支持的加密音频格式（已跳过）：${entry.uri}")
+                    encryptedSkipped += 1
+                    issues.add(
+                        ScanIssue(
+                            ScanIssueKind.ENCRYPTED_FORMAT,
+                            "不支持的加密音频格式（已跳过）：${entry.uri}",
+                        ),
+                    )
                 } else if (isPlainAudioExtension(ext)) {
                     val canonical = docIo.canonicalUri(entry.uri)
                     tracks.add(buildTrack(canonical, entry.name, ext, dir))
                 } else {
                     skipped += 1
+                    unsupportedSkipped += 1
                 }
             }
         }
         tracks.sortBy { it.path }
-        return ScanReport(tracks = tracks, skipped = skipped, errors = errors)
+        val skippedReasons = buildMap {
+            if (encryptedSkipped > 0) put(ScanSkipReason.ENCRYPTED_FORMAT, encryptedSkipped)
+            if (unsupportedSkipped > 0) put(ScanSkipReason.UNSUPPORTED_FORMAT, unsupportedSkipped)
+        }
+        return ScanReport(
+            tracks = tracks,
+            skipped = skipped,
+            errors = issues.map { it.message },
+            issues = issues,
+            skippedReasons = skippedReasons,
+        )
     }
 
     /**
@@ -151,8 +201,10 @@ class LibraryEngine(
      */
     fun addFiles(library: LibraryData, uris: List<String>): LibraryChange {
         val tracks = ArrayList<Track>()
-        val errors = ArrayList<String>()
+        val issues = ArrayList<ScanIssue>()
         var skipped = 0
+        var encryptedSkipped = 0
+        var unsupportedSkipped = 0
         val acceptedIds = HashSet<String>()
         for (uri in uris) {
             val target = docIo.canonicalUri(uri)
@@ -164,11 +216,16 @@ class LibraryEngine(
             val ext = extensionOf(name)
             if (!isSupportedExtension(ext)) {
                 skipped += 1
+                if (isEncryptedAudioExtension(ext)) {
+                    encryptedSkipped += 1
+                } else {
+                    unsupportedSkipped += 1
+                }
                 continue
             }
             if (!safeExists(target) || safeIsDirectory(target)) {
                 skipped += 1
-                errors.add("文件不存在：$uri")
+                issues.add(ScanIssue(ScanIssueKind.FILE_MISSING, "文件不存在：$uri"))
                 continue
             }
             try {
@@ -178,16 +235,26 @@ class LibraryEngine(
                 }
             } catch (e: CoreError) {
                 skipped += 1
-                errors.add(e.message ?: "扫描失败")
+                issues.add(ScanIssue(ScanIssueKind.OTHER, e.message ?: "扫描失败"))
             } catch (e: Exception) {
                 skipped += 1
-                errors.add("扫描失败：${e.message ?: "未知错误"}")
+                issues.add(ScanIssue(ScanIssueKind.OTHER, "扫描失败：${e.message ?: "未知错误"}"))
             }
         }
         val merged = mergeTracks(library.tracks, tracks)
+        val skippedReasons = buildMap {
+            if (encryptedSkipped > 0) put(ScanSkipReason.ENCRYPTED_FORMAT, encryptedSkipped)
+            if (unsupportedSkipped > 0) put(ScanSkipReason.UNSUPPORTED_FORMAT, unsupportedSkipped)
+        }
         return LibraryChange(
             library.copy(tracks = merged),
-            ScanReport(tracks = tracks, skipped = skipped, errors = errors),
+            ScanReport(
+                tracks = tracks,
+                skipped = skipped,
+                errors = issues.map { it.message },
+                issues = issues,
+                skippedReasons = skippedReasons,
+            ),
         )
     }
 
@@ -202,6 +269,8 @@ class LibraryEngine(
         val roots = library.roots
         val previous = library.tracks
         val errors = ArrayList<String>()
+        val issues = ArrayList<ScanIssue>()
+        val skippedReasons = LinkedHashMap<ScanSkipReason, Int>()
         var skipped = 0
         val byId = LinkedHashMap<String, Track>()
         for (root in roots) {
@@ -211,6 +280,10 @@ class LibraryEngine(
             }
             skipped += report.skipped
             errors.addAll(report.errors)
+            issues.addAll(report.issues)
+            for ((reason, count) in report.skippedReasons) {
+                skippedReasons[reason] = (skippedReasons[reason] ?: 0) + count
+            }
         }
         for (existing in previous) {
             if (byId.containsKey(existing.id)) continue
@@ -227,7 +300,13 @@ class LibraryEngine(
         val finalTracks = byId.values.sortedBy { it.path }
         return LibraryChange(
             library.copy(tracks = finalTracks),
-            ScanReport(tracks = finalTracks, skipped = skipped, errors = errors),
+            ScanReport(
+                tracks = finalTracks,
+                skipped = skipped,
+                errors = errors,
+                issues = issues,
+                skippedReasons = skippedReasons.toMap(),
+            ),
         )
     }
 

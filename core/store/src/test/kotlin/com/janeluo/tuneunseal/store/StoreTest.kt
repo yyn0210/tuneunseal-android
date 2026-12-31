@@ -448,4 +448,53 @@ class StoreTest {
         assertTrue(store.loadLyricOffsets().isEmpty())
         assertTrue(File(store.dataDir, "lyric_offsets.json.corrupt").exists())
     }
+
+    @Test
+    fun history_records_optional_timestamps_without_changing_history_json() {
+        val store = newStore()
+        store.recordHistory("t1", atMs = 1_000L)
+        store.recordHistory("t2", atMs = 2_000L)
+        store.recordHistory("t1", atMs = 3_000L)
+
+        // history.json stays the desktop-compatible ordered ID array.
+        assertEquals(listOf("t1", "t2"), store.loadHistory())
+        assertEquals(mapOf("t1" to 3_000L, "t2" to 2_000L), store.loadHistoryTimes())
+        val historyJson = File(store.dataDir, "history.json").readText(Charsets.UTF_8)
+        assertTrue(historyJson.trim().startsWith("["))
+        assertTrue(historyJson.contains("\"t1\""))
+        assertTrue(historyJson.contains("\"t2\""))
+        val timesJson = File(store.dataDir, "history_times.json").readText(Charsets.UTF_8)
+        assertTrue(timesJson.trim().startsWith("{"))
+        assertTrue(timesJson.contains("\"t1\""))
+        assertTrue(timesJson.contains("3000"))
+        assertTrue(timesJson.contains("\"t2\""))
+        assertTrue(timesJson.contains("2000"))
+
+        // Non-positive timestamps are dropped from the extension file.
+        store.saveHistoryTimes(mapOf("t1" to 0L, "t2" to -5L, "t3" to 4_000L))
+        assertEquals(mapOf("t3" to 4_000L), store.loadHistoryTimes())
+
+        // Unknown/corrupt entries in the extension file are ignored on read.
+        writeRaw(
+            store,
+            "history_times.json",
+            "{\"t3\":4000,\"bad\":\"yesterday\",\"zero\":0,\"neg\":-1}",
+        )
+        assertEquals(mapOf("t3" to 4_000L), store.loadHistoryTimes())
+    }
+
+    @Test
+    fun history_times_are_pruned_when_tracks_age_out_of_history() {
+        val store = newStore()
+        store.recordHistory("oldest", atMs = 1_000L)
+        for (i in 1..com.janeluo.tuneunseal.model.MAX_HISTORY_ITEMS) {
+            store.recordHistory("track-$i", atMs = 1_000L + i)
+        }
+        val history = store.loadHistory()
+        assertEquals(com.janeluo.tuneunseal.model.MAX_HISTORY_ITEMS, history.size)
+        assertFalse("oldest" in history)
+        val times = store.loadHistoryTimes()
+        assertEquals(history.toSet(), times.keys)
+        assertFalse("oldest" in times)
+    }
 }

@@ -347,4 +347,45 @@ class M3uTest {
         assertTrue(prepared.newTracks.isEmpty())
         assertEquals(0, prepared.skipped)
     }
+
+    @Test
+    fun `prepare_aggregates_every_skip_reason_and_sum_matches_skipped`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("library")
+        io.addFile(root, "notes.txt", "x".toByteArray())
+        io.addFile(root, "secret.ncm", "encrypted".toByteArray())
+        io.addFile(root, "corrupt.mp3", "not an mp3".toByteArray())
+        // Provider failure when resolving the broken document's display name
+        // makes scanFile throw, which the service classifies as READ_FAILED.
+        io.failDisplayName = { uri -> uri.endsWith("corrupt.mp3") }
+        val cache = Files.createTempDirectory("tuneunseal-m3u").toFile()
+        val service = M3uService(io, LibraryEngine(io, CoverCache(File(cache, "covers"))))
+        fun winPath(vararg parts: String) = parts.joinToString("\\")
+        val content = buildString {
+            appendLine("https://example.com/a.mp3")
+            appendLine(winPath("G:", "Music", "a.mp3"))
+            appendLine(winPath("", "", "server", "share", "a.mp3"))
+            appendLine("/storage/a.mp3")
+            appendLine("missing.mp3")
+            appendLine("notes.txt")
+            appendLine("secret.ncm")
+            appendLine("corrupt.mp3")
+        }
+
+        val prepared = service.prepareImport(content, "mixed", root, emptyList())
+
+        assertEquals(8, prepared.skipped)
+        val expected = mapOf(
+            M3uSkipReason.REMOTE_LINK to 1,
+            M3uSkipReason.WINDOWS_PATH to 1,
+            M3uSkipReason.UNC_PATH to 1,
+            M3uSkipReason.POSIX_PATH to 1,
+            M3uSkipReason.NOT_FOUND to 1,
+            M3uSkipReason.UNSUPPORTED_FORMAT to 1,
+            M3uSkipReason.ENCRYPTED_FORMAT to 1,
+            M3uSkipReason.READ_FAILED to 1,
+        )
+        assertEquals(expected, prepared.skippedReasons)
+        assertEquals(prepared.skipped, prepared.skippedReasons.values.sum())
+    }
 }

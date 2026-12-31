@@ -29,6 +29,7 @@ class FakeDocumentIo : DocumentIo {
     val createCalls = ArrayList<String>()
 
     var failRead: (String) -> Boolean = { false }
+    var failDisplayName: (String) -> Boolean = { false }
     var failList: (String) -> Boolean = { false }
     var failCreate: (String, String) -> Boolean = { _, _ -> false }
     var failWrite: (String, ByteArray) -> Boolean = { _, _ -> false }
@@ -146,7 +147,16 @@ class FakeDocumentIo : DocumentIo {
             null
         }
 
-    override fun displayName(uri: String): String = requireNode(uri).name
+    override fun displayName(uri: String): String {
+        val resolved = resolve(uri)
+        if (failDisplayName(resolved)) throw DocumentIoException("模拟读取文件名失败")
+        return requireNode(resolved).name
+    }
+
+    override fun sizeBytes(uri: String): Long? {
+        val node = nodes[resolve(uri)] ?: return null
+        return if (node.isDirectory) null else node.bytes.size.toLong()
+    }
 
     override fun readBytes(uri: String, maxBytes: Int): ByteArray {
         readCalls.add(uri)
