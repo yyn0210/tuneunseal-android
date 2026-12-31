@@ -4,12 +4,14 @@ Android baseline for TuneUnseal: a local-first music player and tool that does *
 content, audio source, third-party protocol or decryption/export capability. Online search is provided
 only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host permissions.
 
-This repository is at **M0 — project baseline plus M1-A persistent core**: a multi-module Gradle
-skeleton, a single-Activity Compose shell, compliance baseline documents, CI, a recorded Chicory/ART
-spike, and (M1-A) the domain models, JSON persistence kernel and playlist CRUD in `core/model` and
-`core/store`. Library scanning/SAF/M3U (M1-B), M1-C Compose pages, playback (M2+) and plugin runtime
-integration (M4+) are not implemented yet. The full Android plan lives in the PRODUCT-122 alignment
-plan; this README describes only what exists in this repository today.
+This repository is at **M0 — project baseline plus M1-A persistent core and M1-B local library data
+layer**: a multi-module Gradle skeleton, a single-Activity Compose shell, compliance baseline
+documents, CI, a recorded Chicory/ART spike, (M1-A) the domain models, JSON persistence kernel and
+playlist CRUD in `core/model` and `core/store`, and (M1-B) SAF library scanning/import, metadata
+parsing, tag edit writeback, cover cache and M3U/M3U8 import/export in `core/library`. M1-C Compose
+pages, playback (M2+) and plugin runtime integration (M4+) are not implemented yet. The full Android
+plan lives in the PRODUCT-122 alignment plan; this README describes only what exists in this
+repository today.
 
 ## Status and scope (M0 baseline + M1-A)
 
@@ -25,6 +27,20 @@ plan; this README describes only what exists in this repository today.
   `lyric_offsets.json`, `plugin-config/<id>.json`, `plugin-permissions/<id>.json`; atomic/corrupt-safe
   `JsonStore`; playlist/favorites/history pure logic and persisted CRUD; 101 JVM unit tests
   (`core/model` 35, `core/store` 66); differences documented in
+  [`docs/parity-differences.md`](docs/parity-differences.md)
+- M1-B local library data layer (`core/library`): SAF tree scanning with a persisted tree grant and
+  recursive walk, plus `ACTION_OPEN_DOCUMENT` multi-file imports whose per-document read grants are
+  persisted via `takePersistableUriPermission` on import and released when the single-file entry is
+  removed (tree grants are released with the root); single background task, canonical SAF URI
+  identity (plain document URIs under a tree are normalized to tree-scoped document URIs),
+  dedupe and refresh; self-built metadata parser (MP3 ID3v1/v2.2–v2.4, FLAC, MP4 `ilst`, Ogg
+  Vorbis/Opus, WAV ID3/INFO) with `MediaMetadataRetriever` fallback and GBK/UTF-8 repair;
+  same-directory `.lrc` priority; `cacheDir/covers/` cover cache; temp → verify → replace/rename tag
+  writeback with rollback and sidecar `.lrc` sync (preserves unmanaged ID3v2 frames and existing
+  covers, re-encoding ID3v2.4 text frames to v2.3; AAC/AIFF/AIF/ALAC rejected); extension-only
+  encrypted container skip; M3U/M3U8 import/export with `content://` URI lines (D-M3U); 82 JVM unit
+  tests in `core:library` (198 total
+  across all modules); differences and desktop-test parity in
   [`docs/parity-differences.md`](docs/parity-differences.md)
 - Release builds are **unsigned** in M0 (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and its
@@ -50,7 +66,7 @@ app/                         Application shell (single Activity, Compose theme, 
 core/
   model/                     M1-A domain models, settings/session/playlist rules, plugin schemas
   store/                     M1-A JSON persistence kernel (JsonStore, Store, field-level codecs)
-  library/                   Local library scanning/tagging (M1+)
+  library/                   M1-B SAF library scan/import, metadata, tag writeback, covers, M3U
   playback/                  Media3 playback engine (M2+)
   plugin-host/               Chicory 1.7.5 WASM plugin runtime + ABI v2 host (spike validated)
   online/                    Online search orchestration (M5+)
@@ -74,7 +90,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; plugin-host 12, core:model 35, core:store 66)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; core:model 35, core:store 66, core:library 82)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors in M0)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
