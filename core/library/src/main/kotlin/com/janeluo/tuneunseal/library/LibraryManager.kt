@@ -2,6 +2,7 @@ package com.janeluo.tuneunseal.library
 
 import android.content.Context
 import com.janeluo.tuneunseal.model.CoreError
+import com.janeluo.tuneunseal.model.LibraryData
 import com.janeluo.tuneunseal.model.Playlist
 import com.janeluo.tuneunseal.model.Track
 import com.janeluo.tuneunseal.store.Store
@@ -19,22 +20,34 @@ import java.util.concurrent.atomic.AtomicInteger
  * "single background task" rule); callers receive [Future] results and can
  * observe [isBusy]. Persisted writes go through [Store] under its data lock.
  * SAF tree permissions are persisted when a tree is added and released when
- * it is removed.
+ * it is removed; single-document permissions are persisted on import and
+ * released when the single-file entry is removed.
  */
-class LibraryManager(
-    context: Context,
+class LibraryManager internal constructor(
     private val store: Store,
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val docIo: DocumentIo,
+    private val permissions: UriPermissionController,
+    private val coverCache: CoverCache,
+    private val platformMetadata: PlatformMetadataReader?,
+    private val clock: () -> Long,
 ) {
-    private val appContext = context.applicationContext
-    private val resolver = appContext.contentResolver
-    private val docIo = AndroidSafDocumentIo(resolver)
-    private val permissions = SafPermissions(resolver)
-    private val coverCache = CoverCache(store.coversDir)
+    constructor(
+        context: Context,
+        store: Store,
+        clock: () -> Long = { System.currentTimeMillis() },
+    ) : this(
+        store = store,
+        docIo = AndroidSafDocumentIo(context.applicationContext.contentResolver),
+        permissions = SafPermissions(context.applicationContext.contentResolver),
+        coverCache = CoverCache(store.coversDir),
+        platformMetadata = MediaMetadataRetrieverMetadataReader(context.applicationContext),
+        clock = clock,
+    )
+
     private val engine = LibraryEngine(
         docIo = docIo,
         coverCache = coverCache,
-        platformMetadata = MediaMetadataRetrieverMetadataReader(appContext),
+        platformMetadata = platformMetadata,
         clock = clock,
     )
     private val m3u = M3uService(docIo, engine)
@@ -62,7 +75,7 @@ class LibraryManager(
         })
     }
 
-    private fun registerPersistedRoots(library: com.janeluo.tuneunseal.model.LibraryData) {
+    private fun registerPersistedRoots(library: LibraryData) {
         for (root in library.roots) docIo.registerTreeRoot(root)
     }
 
@@ -81,14 +94,40 @@ class LibraryManager(
         }
     }
 
-    /** Import individual documents (`ACTION_OPEN_DOCUMENT` multi-select). */
+    /**
+     * Import individual documents (`ACTION_OPEN_DOCUMENT` multi-select).
+     *
+     * Each selected document URI's read grant is persisted before scanning so
+     * single-file imports remain readable after process restart. A selection
+     * whose persistent grant is refused is skipped and reported with a
+     * readable error instead of being silently stored as unreadable.
+     */
     fun importFiles(uris: List<String>): Future<ScanReport> = submit {
+        val permitted = ArrayList<String>()
+        val persistErrors = ArrayList<String>()
+        var persistSkipped = 0
+        for (uri in uris) {
+            if (permissions.persistDocumentPermission(uri)) {
+                permitted.add(uri)
+            } else {
+                persistSkipped += 1
+                persistErrors.add("无法持久化文件访问权限：$uri")
+            }
+        }
         store.jsonStore.locked {
             val library = store.loadLibrary()
             registerPersistedRoots(library)
-            val change = engine.addFiles(library, uris)
+            val change = engine.addFiles(library, permitted)
             store.saveLibrary(change.library)
-            change.report
+            val report = change.report
+            if (persistErrors.isEmpty()) {
+                report
+            } else {
+                report.copy(
+                    skipped = report.skipped + persistSkipped,
+                    errors = persistErrors + report.errors,
+                )
+            }
         }
     }
 
@@ -114,9 +153,35 @@ class LibraryManager(
             val library = store.loadLibrary()
             val updated = engine.removeRoot(library, rootUri)
             store.saveLibrary(updated)
+            engine.cleanupCovers(updated)
         }
         permissions.releasePersistable(rootUri)
         docIo.unregisterTreeRoot(rootUri)
+        Unit
+    }
+
+    /**
+     * Remove a single-file library entry without deleting the audio document.
+     * When the track lies outside every stored root, its persisted document
+     * read grant is released; tracks under a root keep the tree grant until
+     * [removeTree]. Orphan covers are cleaned up.
+     */
+    fun removeFile(trackId: String): Future<Unit> = submit {
+        var removedPath: String? = null
+        val libraryAfter = store.jsonStore.locked {
+            val library = store.loadLibrary()
+            val track = library.tracks.firstOrNull { it.id == trackId }
+                ?: throw CoreError.NotFound("歌曲不存在：$trackId")
+            removedPath = track.path
+            val updated = library.copy(tracks = library.tracks.filterNot { it.id == trackId })
+            store.saveLibrary(updated)
+            engine.cleanupCovers(updated)
+            updated
+        }
+        val path = removedPath
+        if (path != null && libraryAfter.roots.none { LibraryEngine.isUnderRoot(path, it) }) {
+            permissions.releaseDocumentPermission(path)
+        }
         Unit
     }
 
@@ -127,8 +192,11 @@ class LibraryManager(
         }
     }
 
-    /** All persisted SAF roots known to the app (for diagnostics/settings). */
+    /** All persisted SAF tree roots known to the app (for diagnostics/settings). */
     fun persistedTreeRoots(): List<String> = permissions.persistedRoots()
+
+    /** All persisted single-document grants known to the app. */
+    fun persistedDocumentGrants(): List<String> = permissions.persistedDocuments()
 
     // -----------------------------------------------------------------------
     // Tag editing
@@ -190,7 +258,7 @@ class LibraryManager(
             store.saveHistory(history.map { if (it == oldId) newId else it }.distinct())
         }
         val session = store.loadSession()
-        if (session.queue.any { it.id == oldId || it.path != newPath && it.id == oldId }) {
+        if (session.queue.any { it.id == oldId }) {
             val updatedQueue = session.queue.map { item ->
                 if (item.id == oldId) item.copy(id = newId, path = newPath) else item
             }
@@ -291,7 +359,7 @@ class LibraryManager(
     }
 
     /** Expose formatted content for a playlist snapshot (tests/tools). */
-    fun formatPlaylist(playlist: Playlist, library: com.janeluo.tuneunseal.model.LibraryData): String =
+    fun formatPlaylist(playlist: Playlist, library: LibraryData): String =
         m3u.formatPlaylist(playlist, library)
 
     /** Expose the track list helper for callers that need a cache of editable tracks. */

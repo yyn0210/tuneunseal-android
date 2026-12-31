@@ -329,4 +329,22 @@ class M3uTest {
             }.exceptionOrNull() is com.janeluo.tuneunseal.model.CoreError.InvalidInput,
         )
     }
+
+    @Test
+    fun `plain_document_uri_content_line_matches_tree_scanned_track`() {
+        val io = FakeDocumentIo()
+        val root = io.makeTreeRoot("library")
+        val canonical = io.addFile(root, "song.mp3", AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("Song")))
+        val plain = io.plainUriFor(canonical)
+        val cache = Files.createTempDirectory("tuneunseal-m3u").toFile()
+        val eng = LibraryEngine(io, CoverCache(File(cache, "covers")))
+        val service = M3uService(io, eng)
+        val known = listOf(Track(id = trackIdForPath(canonical), path = canonical, title = "Song", format = "mp3"))
+
+        val prepared = service.prepareImport("$plain\n", "list", root, known)
+
+        assertEquals(listOf(trackIdForPath(canonical)), prepared.trackIds)
+        assertTrue(prepared.newTracks.isEmpty())
+        assertEquals(0, prepared.skipped)
+    }
 }

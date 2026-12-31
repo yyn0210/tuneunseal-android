@@ -36,6 +36,8 @@ object SafIntents {
      * `ACTION_OPEN_DOCUMENT` multi-select for importing individual audio
      * documents. Encrypted/unsupported selections are skipped by
      * [LibraryEngine.addFiles]; single-file imports never register a root.
+     * The persistable flag lets [LibraryManager.importFiles] keep read access
+     * to each selected document across process restarts.
      */
     fun openAudioDocumentsIntent(): Intent =
         Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -43,7 +45,10 @@ object SafIntents {
             type = "*/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "application/ogg", "application/octet-stream"))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            )
         }
 
     /** `ACTION_OPEN_DOCUMENT` for one `.m3u` / `.m3u8` playlist file. */

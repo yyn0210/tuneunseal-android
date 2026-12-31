@@ -28,13 +28,18 @@ repository today.
   `JsonStore`; playlist/favorites/history pure logic and persisted CRUD; 101 JVM unit tests
   (`core/model` 35, `core/store` 66); differences documented in
   [`docs/parity-differences.md`](docs/parity-differences.md)
-- M1-B local library data layer (`core/library`): SAF tree/multi-file scanning with persistent
-  grants, single background task, dedupe and refresh; self-built metadata parser (MP3 ID3v1/v2.2–v2.4,
-  FLAC, MP4 `ilst`, Ogg Vorbis/Opus, WAV ID3/INFO) with `MediaMetadataRetriever` fallback and
-  GBK/UTF-8 repair; same-directory `.lrc` priority; `cacheDir/covers/` cover cache;
-  temp → verify → replace/rename tag writeback with rollback and sidecar `.lrc` sync; extension-only
-  encrypted container skip; M3U/M3U8 import/export with `content://` URI lines (D-M3U); 53 JVM unit
-  tests (169 total across all modules); differences and desktop-test parity in
+- M1-B local library data layer (`core/library`): SAF tree scanning with a persisted tree grant and
+  recursive walk, plus `ACTION_OPEN_DOCUMENT` multi-file imports whose per-document read grants are
+  persisted via `takePersistableUriPermission` on import and released when the single-file entry is
+  removed (tree grants are released with the root); single background task, canonical SAF URI
+  identity (plain document URIs under a tree are normalized to tree-scoped document URIs),
+  dedupe and refresh; self-built metadata parser (MP3 ID3v1/v2.2–v2.4, FLAC, MP4 `ilst`, Ogg
+  Vorbis/Opus, WAV ID3/INFO) with `MediaMetadataRetriever` fallback and GBK/UTF-8 repair;
+  same-directory `.lrc` priority; `cacheDir/covers/` cover cache; temp → verify → replace/rename tag
+  writeback with rollback and sidecar `.lrc` sync (preserves unmanaged ID3v2 frames and existing
+  covers; AAC/AIFF/AIF/ALAC rejected); extension-only encrypted container skip; M3U/M3U8
+  import/export with `content://` URI lines (D-M3U); 75 JVM unit tests in `core:library` (191 total
+  across all modules); differences and desktop-test parity in
   [`docs/parity-differences.md`](docs/parity-differences.md)
 - Release builds are **unsigned** in M0 (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and its
@@ -84,7 +89,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; plugin-host 12, core:model 35, core:store 66, core:library 53)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; core:model 35, core:store 66, core:library 75)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors in M0)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host

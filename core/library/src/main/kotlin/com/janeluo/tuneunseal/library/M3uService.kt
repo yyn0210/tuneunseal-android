@@ -62,10 +62,14 @@ class M3uService(
                 skipped += 1
                 continue
             }
-            val id = trackIdForPath(resolved)
-            val known = knownTracks.firstOrNull { it.id == id || it.path == resolved }
+            // A plain document URI in the M3U may point at a document already
+            // imported through a tree; canonicalize to the same identity before
+            // ID/path matching and scanning.
+            val canonical = docIo.canonicalUri(resolved)
+            val id = trackIdForPath(canonical)
+            val known = knownTracks.firstOrNull { it.id == id || it.path == canonical }
             if (known != null) {
-                if (id !in trackIds) trackIds.add(known.id)
+                if (known.id !in trackIds) trackIds.add(known.id)
                 continue
             }
             if (newTracks.any { it.id == id } || id in trackIds) {
@@ -73,24 +77,25 @@ class M3uService(
                 continue
             }
             val displayName = try {
-                docIo.displayName(resolved)
+                docIo.displayName(canonical)
             } catch (_: Exception) {
-                resolved.substringBefore('?').substringAfterLast('/')
+                canonical.substringBefore('?').substringAfterLast('/')
             }
             val ext = extensionOf(displayName).ifEmpty {
-                extensionOf(resolved.substringBefore('?'))
+                extensionOf(canonical.substringBefore('?'))
             }
             if (!isSupportedExtension(ext)) {
                 skipped += 1
                 continue
             }
             val track = try {
-                engine.scanFile(resolved)
+                engine.scanFile(canonical)
             } catch (_: Exception) {
                 skipped += 1
                 continue
             }
-            if (id !in trackIds) trackIds.add(track.id)
+            val trackId = track.id
+            if (trackId !in trackIds) trackIds.add(trackId)
             newTracks.add(track)
         }
         return M3uImportPrepared(
@@ -105,7 +110,8 @@ class M3uService(
         val path = rawPath.trim()
         return when (M3u.classifyPath(path)) {
             M3uPathKind.CONTENT_URI -> {
-                if (safeExists(path) && !safeIsDirectory(path)) path else null
+                val canonical = docIo.canonicalUri(path)
+                if (safeExists(canonical) && !safeIsDirectory(canonical)) canonical else null
             }
             M3uPathKind.REMOTE,
             M3uPathKind.WINDOWS_ABSOLUTE,

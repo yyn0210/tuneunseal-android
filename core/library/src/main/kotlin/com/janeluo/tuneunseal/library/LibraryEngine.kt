@@ -87,7 +87,8 @@ class LibraryEngine(
                     skipped += 1
                     errors.add("不支持的加密音频格式（已跳过）：${entry.uri}")
                 } else if (isPlainAudioExtension(ext)) {
-                    tracks.add(buildTrack(entry.uri, entry.name, ext, dir))
+                    val canonical = docIo.canonicalUri(entry.uri)
+                    tracks.add(buildTrack(canonical, entry.name, ext, dir))
                 } else {
                     skipped += 1
                 }
@@ -104,11 +105,12 @@ class LibraryEngine(
      * `不支持的音频格式：<uri>`.
      */
     fun scanFile(uri: String): Track {
-        if (!safeExists(uri) || safeIsDirectory(uri)) {
+        val target = docIo.canonicalUri(uri)
+        if (!safeExists(target) || safeIsDirectory(target)) {
             throw CoreError.NotFound("文件不存在：$uri")
         }
         val name = try {
-            docIo.displayName(uri)
+            docIo.displayName(target)
         } catch (e: Exception) {
             throw CoreError.Io(IOException("读取文件信息失败：${e.message ?: "未知错误"}", e))
         }
@@ -119,7 +121,7 @@ class LibraryEngine(
         if (!isPlainAudioExtension(ext)) {
             throw CoreError.InvalidInput("不支持的音频格式：$uri")
         }
-        return buildTrack(uri, name, ext, docIo.parentOf(uri))
+        return buildTrack(target, name, ext, docIo.parentOf(target))
     }
 
     /**
@@ -153,8 +155,9 @@ class LibraryEngine(
         var skipped = 0
         val acceptedIds = HashSet<String>()
         for (uri in uris) {
+            val target = docIo.canonicalUri(uri)
             val name = try {
-                docIo.displayName(uri)
+                docIo.displayName(target)
             } catch (_: Exception) {
                 uri.substringAfterLast('/')
             }
@@ -163,13 +166,13 @@ class LibraryEngine(
                 skipped += 1
                 continue
             }
-            if (!safeExists(uri) || safeIsDirectory(uri)) {
+            if (!safeExists(target) || safeIsDirectory(target)) {
                 skipped += 1
                 errors.add("文件不存在：$uri")
                 continue
             }
             try {
-                val track = scanFile(uri)
+                val track = scanFile(target)
                 if (acceptedIds.add(track.id)) {
                     tracks.add(track)
                 }
@@ -198,33 +201,30 @@ class LibraryEngine(
     fun rescanRoots(library: LibraryData): LibraryChange {
         val roots = library.roots
         val previous = library.tracks
-        val merged = ArrayList<Track>()
         val errors = ArrayList<String>()
         var skipped = 0
+        val byId = LinkedHashMap<String, Track>()
         for (root in roots) {
             val report = scanRoot(root)
-            merged.addAll(report.tracks)
+            for (track in report.tracks) {
+                if (!byId.containsKey(track.id)) byId[track.id] = track
+            }
             skipped += report.skipped
             errors.addAll(report.errors)
         }
-        merged.sortBy { it.path }
-        val deduped = ArrayList<Track>()
-        for (track in merged) {
-            if (deduped.none { it.id == track.id }) deduped.add(track)
-        }
         for (existing in previous) {
-            if (deduped.any { it.id == existing.id }) continue
-            if (roots.any { isUnderRoot(existing.path, it) }) continue
-            val ext = extensionOf(existing.path).ifEmpty { existing.format.lowercase() }
-            if (isSupportedExtension(ext) && safeExists(existing.path) && !safeIsDirectory(existing.path)) {
-                deduped.add(existing)
+            if (byId.containsKey(existing.id)) continue
+            val canonicalExisting = docIo.canonicalUri(existing.path)
+            if (roots.any { isUnderRoot(canonicalExisting, it) }) continue
+            val ext = extensionOf(canonicalExisting).ifEmpty { existing.format.lowercase() }
+            if (isSupportedExtension(ext) &&
+                safeExists(canonicalExisting) &&
+                !safeIsDirectory(canonicalExisting)
+            ) {
+                byId[existing.id] = existing
             }
         }
-        deduped.sortBy { it.path }
-        val finalTracks = ArrayList<Track>()
-        for (track in deduped) {
-            if (finalTracks.none { it.id == track.id }) finalTracks.add(track)
-        }
+        val finalTracks = byId.values.sortedBy { it.path }
         return LibraryChange(
             library.copy(tracks = finalTracks),
             ScanReport(tracks = finalTracks, skipped = skipped, errors = errors),
@@ -359,12 +359,16 @@ class LibraryEngine(
        all temporary documents.
      */
     fun editTags(uri: String, edit: TrackTagEdit): TagEditResult {
-        if (!safeExists(uri) || safeIsDirectory(uri)) {
+        // Canonicalize plain document URIs under a registered tree so parent
+        // lookup, .lrc sidecar sync and the resulting track path stay consistent
+        // with tree-scanned tracks.
+        val target = docIo.canonicalUri(uri)
+        if (!safeExists(target) || safeIsDirectory(target)) {
             throw CoreError.NotFound("音频文件不存在：$uri")
         }
         val normalized = normalizeTagEdit(edit)
         val name = try {
-            docIo.displayName(uri)
+            docIo.displayName(target)
         } catch (e: Exception) {
             throw coreIo("读取音频标签失败：${e.message ?: "未知错误"}", e)
         }
@@ -376,11 +380,11 @@ class LibraryEngine(
         if (!TagWriter.isWritableExtension(ext)) {
             throw CoreError.InvalidInput("该音频格式不支持写入标签")
         }
-        val parent = docIo.parentOf(uri)
+        val parent = docIo.parentOf(target)
             ?: throw CoreError.InvalidInput("该音频文件不在已授权的文件夹中，无法写入标签")
 
         val originalBytes = try {
-            docIo.readBytes(uri, maxBytes)
+            docIo.readBytes(target, maxBytes)
         } catch (e: Exception) {
             throw coreIo("读取音频标签失败：${e.message ?: "未知错误"}", e)
         }
@@ -465,7 +469,7 @@ class LibraryEngine(
 
         val backupName = ".$stem.tagbak-${clock()}-${TEMP_SEQ.incrementAndGet()}.$ext"
         val backupUri = try {
-            docIo.rename(uri, backupName)
+            docIo.rename(target, backupName)
         } catch (e: Exception) {
             null
         } ?: run {
@@ -569,20 +573,22 @@ class LibraryEngine(
         private val TEMP_SEQ = AtomicLong(0L)
 
         /** True when [path] is [rootUri] itself or a document under it. */
-        fun isUnderRoot(path: String, rootUri: String): Boolean {
-            if (path == rootUri) return true
-            val prefix = rootUri.trimEnd('/') + "/"
-            return path.startsWith(prefix)
-        }
+        fun isUnderRoot(path: String, rootUri: String): Boolean =
+            SafUriIdentity.isUnderRoot(path, rootUri)
 
         /** Replace existing same-ID tracks and append new ones (desktop `merge_tracks`). */
         fun mergeTracks(existing: List<Track>, incoming: List<Track>): List<Track> {
             val result = existing.toMutableList()
+            val indexById = HashMap<String, Int>(existing.size + incoming.size)
+            existing.forEachIndexed { index, track ->
+                if (!indexById.containsKey(track.id)) indexById[track.id] = index
+            }
             for (track in incoming) {
-                val pos = result.indexOfFirst { it.id == track.id }
-                if (pos >= 0) {
+                val pos = indexById[track.id]
+                if (pos != null) {
                     result[pos] = track
                 } else {
+                    indexById[track.id] = result.size
                     result.add(track)
                 }
             }

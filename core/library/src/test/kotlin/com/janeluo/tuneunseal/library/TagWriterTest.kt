@@ -58,7 +58,6 @@ class TagWriterTest {
         val result = eng.editTags(uri, edit)
         assertEquals(edit, result.edit)
         assertEquals(uri, result.path)
-        assertArrayEquals(original, original) // unchanged fixture reference
         val written = io.bytesOf(uri)!!
         val parsed = TagReader.read(written, "mp3")!!
         assertEquals("新标题", parsed.title)
@@ -149,7 +148,14 @@ class TagWriterTest {
         val missing = "content://test/music/missing.mp3"
         val aiff = io.addFile(root, "old.aiff", ByteArray(16))
         val aac = io.addFile(root, "old.aac", ByteArray(16))
+        val alacRaw = io.addFile(root, "raw.alac", ByteArray(16))
+        val alacMp4 = io.addFile(
+            root,
+            "container.alac",
+            AudioFixtures.mp4(title = "Old", artist = "Old Artist"),
+        )
         val eng = engine(io)
+        assertFalse(TagWriter.isWritableExtension("alac"))
 
         val e1 = runCatching { eng.editTags(encrypted, TrackTagEdit(title = "x")) }.exceptionOrNull()
         assertTrue(e1 is CoreError.InvalidInput)
@@ -163,11 +169,20 @@ class TagWriterTest {
         val e4 = runCatching { eng.editTags(aac, TrackTagEdit(title = "x")) }.exceptionOrNull()
         assertTrue(e4 is CoreError.InvalidInput)
         assertEquals("该音频格式不支持写入标签", e4?.message)
+        val e5 = runCatching { eng.editTags(alacRaw, TrackTagEdit(title = "x")) }.exceptionOrNull()
+        assertTrue(e5 is CoreError.InvalidInput)
+        assertEquals("该音频格式不支持写入标签", e5?.message)
+        val e6 = runCatching { eng.editTags(alacMp4, TrackTagEdit(title = "x")) }.exceptionOrNull()
+        assertTrue(e6 is CoreError.InvalidInput)
+        assertEquals("该音频格式不支持写入标签", e6?.message)
 
         assertTrue(io.readCalls.isEmpty())
         assertTrue(io.writeCalls.isEmpty())
         assertTrue(io.createCalls.isEmpty())
-        assertEquals(listOf("lock.mflac", "old.aac", "old.aiff"), names(io, root))
+        assertEquals(
+            listOf("container.alac", "lock.mflac", "old.aac", "old.aiff", "raw.alac"),
+            names(io, root),
+        )
     }
 
     @Test
@@ -423,7 +438,202 @@ class TagWriterTest {
         assertTrue(err is CoreError.InvalidInput)
         assertNotNull(err?.message)
         assertTrue(err!!.message!!.contains("无法写入标签"))
-        assertEquals(uri, uri)
         assertTrue(io.readCalls.isEmpty())
+    }
+
+    // -----------------------------------------------------------------------
+    // Review blocker coverage: unmanaged ID3 frames, Ogg pages, footer
+    // -----------------------------------------------------------------------
+
+    private fun id3WithUnmanagedFrames(title: String, version: Int = 3): ByteArray {
+        val iso = Charsets.ISO_8859_1
+        val frames = ArrayList<ByteArray>()
+        frames.add(AudioFixtures.id3TextFrame("TIT2", 1, AudioFixtures.id3Utf16Text(title), version))
+        frames.add(AudioFixtures.id3TextFrame("TPE1", 1, AudioFixtures.id3Utf16Text("Old Artist"), version))
+        frames.add(AudioFixtures.id3TextFrame("TCON", 0, "Rock".toByteArray(iso), version))
+        frames.add(AudioFixtures.id3TextFrame("TRCK", 0, "3/12".toByteArray(iso), version))
+        frames.add(AudioFixtures.id3TextFrame("TPE2", 0, "Album Artist".toByteArray(iso), version))
+        frames.add(AudioFixtures.id3TextFrame("COMM", 0, "a comment".toByteArray(iso), version))
+        return AudioFixtures.id3v2(frames, version)
+    }
+
+    private fun assertUnmanagedFramesPreserved(bytes: ByteArray) {
+        val text = String(bytes, Charsets.ISO_8859_1)
+        assertTrue("TCON missing", text.contains("TCON"))
+        assertTrue("TRCK missing", text.contains("TRCK"))
+        assertTrue("TPE2 missing", text.contains("TPE2"))
+        assertTrue("COMM missing", text.contains("COMM"))
+        assertTrue("TCON payload missing", text.contains("Rock"))
+        assertTrue("TRCK payload missing", text.contains("3/12"))
+        assertTrue("TPE2 payload missing", text.contains("Album Artist"))
+    }
+
+    @Test
+    fun `mp3_rewrite_preserves_unmanaged_id3v23_frames`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("music")
+        val original = AudioFixtures.mp3(
+            frameCount = 20,
+            id3 = id3WithUnmanagedFrames("Old", version = 3),
+        )
+        val uri = io.addFile(root, "song.mp3", original)
+        val eng = engine(io)
+
+        val result = eng.editTags(uri, TrackTagEdit(title = "New", artist = "New Artist"))
+        val first = io.bytesOf(result.path)!!
+        assertUnmanagedFramesPreserved(first)
+        val parsed = TagReader.read(first, "mp3")!!
+        assertEquals("New", parsed.title)
+        assertEquals("New Artist", parsed.artist)
+        assertEquals(AudioFixtures.mp3DurationMs(20), parsed.durationMs)
+
+        // A second edit (clearing fields) keeps the unmanaged frames too.
+        val second = eng.editTags(uri, TrackTagEdit(title = "Only"))
+        val bytes = io.bytesOf(second.path)!!
+        assertUnmanagedFramesPreserved(bytes)
+        assertEquals("Only", TagReader.read(bytes, "mp3")!!.title)
+    }
+
+    @Test
+    fun `mp3_rewrite_converts_and_preserves_unmanaged_id3v24_frames`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("music")
+        val original = AudioFixtures.mp3(
+            frameCount = 20,
+            id3 = id3WithUnmanagedFrames("Old", version = 4),
+        )
+        val uri = io.addFile(root, "song24.mp3", original)
+        val eng = engine(io)
+
+        val result = eng.editTags(uri, TrackTagEdit(title = "New"))
+        val bytes = io.bytesOf(result.path)!!
+        assertUnmanagedFramesPreserved(bytes)
+        val parsed = TagReader.read(bytes, "mp3")!!
+        assertEquals("New", parsed.title)
+        assertEquals(AudioFixtures.mp3DurationMs(20), parsed.durationMs)
+    }
+
+    @Test
+    fun `wav_rewrite_preserves_unmanaged_id3_frames`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("music")
+        val original = AudioFixtures.wav(
+            seconds = 0.5f,
+            sampleRate = 8000,
+            id3 = id3WithUnmanagedFrames("Old", version = 3),
+        )
+        val uri = io.addFile(root, "song.wav", original)
+        val eng = engine(io)
+
+        val edit = TrackTagEdit(title = "New WAV", artist = "New Artist")
+        val result = eng.editTags(uri, edit)
+        val bytes = io.bytesOf(result.path)!!
+        assertUnmanagedFramesPreserved(bytes)
+        val parsed = TagReader.read(bytes, "wav")!!
+        assertEquals("New WAV", parsed.title)
+        assertEquals("New Artist", parsed.artist)
+        assertEquals(500L, parsed.durationMs)
+    }
+
+    @Test
+    fun `rewrites_id3v24_tag_with_footer_without_leaving_footer_bytes`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("music")
+        val v4Tag = AudioFixtures.standardId3Tag(title = "Old", version = 4)
+        val bodySize = v4Tag.copyOfRange(6, 10)
+        v4Tag[5] = 0x10 // footer present flag
+        val footer = java.io.ByteArrayOutputStream().apply {
+            write("3DI".toByteArray(Charsets.ISO_8859_1))
+            write(4)
+            write(0)
+            write(0x10)
+            write(bodySize)
+        }.toByteArray()
+        val full = v4Tag + footer + AudioFixtures.mp3(frameCount = 10)
+        assertEquals(v4Tag.size + footer.size, Id3.tagLength(full))
+        val uri = io.addFile(root, "footer.mp3", full)
+        val eng = engine(io)
+
+        val result = eng.editTags(uri, TrackTagEdit(title = "New"))
+        val bytes = io.bytesOf(result.path)!!
+        assertEquals(-1, AudioFixtures.indexOfAscii(bytes, "3DI"))
+        val parsed = TagReader.read(bytes, "mp3")!!
+        assertEquals("New", parsed.title)
+        assertEquals(AudioFixtures.mp3DurationMs(10), parsed.durationMs)
+    }
+
+    @Test
+    fun `ogg_vorbis_large_comment_paginates_with_correct_continued_flags`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("music")
+        val serial = 0x4242L
+        val original = AudioFixtures.oggVorbis(title = "Old", granule = 88200L, serial = serial)
+        val uri = io.addFile(root, "big.ogg", original)
+        val eng = engine(io)
+
+        // Comment packet size = 51 + lyrics.length = 64772 bytes, i.e. exactly
+        // 255 lacing segments (254 * 255 + 2). The setup packet therefore
+        // starts on a fresh page and must NOT carry the continued flag.
+        val lyrics = "a".repeat(64_721)
+        val result = eng.editTags(uri, TrackTagEdit(title = "New", lyrics = lyrics))
+        val bytes = io.bytesOf(result.path)!!
+        val pages = TagReader.oggPages(bytes)
+        assertTrue(pages.size >= 4)
+        for (i in 1 until pages.size) {
+            val continuedFlag = pages[i].headerType and 0x01 != 0
+            val previousEndedOpen = pages[i - 1].segments.lastOrNull() == 255
+            assertEquals("page $i continued flag", previousEndedOpen, continuedFlag)
+        }
+        // Page 1 is the comment packet (255 segments), page 2 the fresh setup
+        // packet, page 3+ audio.
+        assertEquals(255, pages[1].segments.size)
+        assertEquals(0, pages[2].headerType and 0x01)
+        assertTrue(pages[2].segments.isNotEmpty())
+        val parsed = TagReader.read(bytes, "ogg")!!
+        assertEquals("New", parsed.title)
+        assertEquals(lyrics, parsed.lyrics)
+        assertEquals(2000L, parsed.durationMs)
+        assertEquals(serial, pages.last().serial)
+    }
+
+    @Test
+    fun `ogg_vorbis_rejects_missing_or_mistyped_header_packets`() {
+        val serial = 0x2222L
+        val id = AudioFixtures.vorbisIdPacket()
+        val comment = AudioFixtures.vorbisCommentPacket(listOf("TITLE=Old"))
+        val setup = AudioFixtures.vorbisSetupPacket()
+        val audio = ByteArray(24) { (it * 3).toByte() }
+
+        fun stream(vararg payloads: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            out.write(AudioFixtures.oggPage(id, serial, 0, 0, 0))
+            var seq = 1L
+            for (payload in payloads) {
+                out.write(AudioFixtures.oggPage(payload, serial, seq++, 0, 0))
+            }
+            out.write(AudioFixtures.oggPage(audio, serial, seq, 48000, 0))
+            return out.toByteArray()
+        }
+
+        // Truncated Vorbis: only id + comment (no setup header packet).
+        val truncated = runCatching {
+            TagWriter.apply(stream(comment), "ogg", TrackTagEdit("New"))
+        }.exceptionOrNull()
+        assertTrue(truncated is TagWriteException)
+        assertTrue(truncated!!.message!!.contains("Ogg 头信息不完整"))
+
+        // Wrong comment magic.
+        val badComment = comment.copyOf().also { it[0] = 0x09 }
+        val badCommentErr = runCatching {
+            TagWriter.apply(stream(badComment, setup), "ogg", TrackTagEdit("New"))
+        }.exceptionOrNull()
+        assertTrue(badCommentErr is TagWriteException)
+
+        // Wrong setup magic.
+        val badSetup = setup.copyOf().also { it[0] = 0x00 }
+        val badSetupErr = runCatching {
+            TagWriter.apply(stream(comment, badSetup), "ogg", TrackTagEdit("New"))
+        }.exceptionOrNull()
+        assertTrue(badSetupErr is TagWriteException)
     }
 }

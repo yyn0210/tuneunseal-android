@@ -399,9 +399,9 @@ object TagReader {
             } else if (size == 0L) {
                 size = (end - pos).toLong()
             }
-            if (size < header || size > Int.MAX_VALUE) break
-            val boxEnd = pos + size.toInt()
-            if (boxEnd > end) break
+            val boxEndLong = pos.toLong() + size
+            if (size < header || boxEndLong > end.toLong()) break
+            val boxEnd = boxEndLong.toInt()
             out.add(Mp4Box(type, pos, pos + header, boxEnd))
             pos = boxEnd
         }
@@ -615,7 +615,7 @@ object TagReader {
                 }
                 "data" -> dataSize = chunkSize
                 "id3 ", "ID3 " -> {
-                    if (bytes.ascii(dataStart, 3) == "ID3") {
+                    if (dataEnd - dataStart >= 3 && bytes.ascii(dataStart, 3) == "ID3") {
                         Id3.parseV2(bytes, dataStart, dataEnd)?.let { parsed ->
                             mergeId3(id3, parsed)
                             sawId3 = true

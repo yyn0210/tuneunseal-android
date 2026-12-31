@@ -21,7 +21,8 @@ internal object Id3 {
         if (bytes.size < 10) return 0
         if (bytes.u8(0) != 'I'.code || bytes.u8(1) != 'D'.code || bytes.u8(2) != '3'.code) return 0
         val size = bytes.syncsafe(6)
-        return 10 + size
+        val footer = if (bytes.u8(3) == 4 && bytes.u8(5) and 0x10 != 0) 10 else 0
+        return 10 + size + footer
     }
 
     /** Parse an ID3v2 tag located at [offset] (must start with "ID3"). */
@@ -116,13 +117,140 @@ internal object Id3 {
         return fields
     }
 
+    private val MANAGED_FRAME_IDS = setOf("TIT2", "TPE1", "TALB", "USLT", "APIC")
+
+    private val V22_TO_V23 = mapOf(
+        "TT2" to "TIT2", "TP1" to "TPE1", "TAL" to "TALB", "ULT" to "USLT", "PIC" to "APIC",
+        "TCO" to "TCON", "TRK" to "TRCK", "TP2" to "TPE2", "COM" to "COMM", "TXX" to "TXXX",
+        "TYE" to "TYER", "TDA" to "TDAT", "TIM" to "TIME", "TBP" to "TBPM", "TCR" to "TCOP",
+        "TEN" to "TENC", "TSS" to "TSSE", "TMT" to "TMED", "TFT" to "TFLT", "TOL" to "TOLY",
+        "TOT" to "TOAL", "TOF" to "TOFN", "TLA" to "TLAN", "TKE" to "TKEY", "TLE" to "TLEN",
+        "WXX" to "WXXX", "WAR" to "WOAR", "WAS" to "WOAS", "WAF" to "WOAF", "WCM" to "WCOM",
+        "WCP" to "WCOP", "WPB" to "WPUB", "UFI" to "UFID", "MCI" to "MCDI", "POP" to "POPM",
+        "CNT" to "PCNT", "GEO" to "GEOB", "STC" to "SYTC", "SYK" to "SYLT", "IPL" to "IPLS",
+    )
+
+    /**
+     * Rewrite existing ID3v2.2/v2.3/v2.4 frames as ID3v2.3 frames, excluding
+     * the fields managed by [buildV23] (title/artist/album/lyrics/cover).
+     * This preserves unmanaged metadata such as TCON/TRCK/TPE2/COMM across a
+     * tag edit, matching desktop lofty's in-place field mutation. Frames that
+     * cannot be converted safely (compressed/encrypted/truncated) are skipped.
+     */
+    fun preservedFrames(bytes: ByteArray, offset: Int = 0, limit: Int = bytes.size): List<ByteArray> {
+        if (offset < 0 || offset + 10 > limit || offset + 10 > bytes.size) return emptyList()
+        if (bytes.u8(offset) != 'I'.code || bytes.u8(offset + 1) != 'D'.code || bytes.u8(offset + 2) != '3'.code) {
+            return emptyList()
+        }
+        val version = bytes.u8(offset + 3)
+        if (version != 2 && version != 3 && version != 4) return emptyList()
+        val flags = bytes.u8(offset + 5)
+        val tagSize = bytes.syncsafe(offset + 6)
+        val tagEnd = minOf(offset.toLong() + 10L + tagSize, limit.toLong(), bytes.size.toLong()).toInt()
+        val bodyStart = offset + 10
+        if (bodyStart > tagEnd) return emptyList()
+        val body = if (flags and 0x80 != 0) {
+            deUnsync(bytes, bodyStart, tagEnd)
+        } else {
+            bytes.copyOfRange(bodyStart, tagEnd)
+        }
+        var pos = 0
+        if (version == 3 && flags and 0x40 != 0) {
+            if (pos + 4 > body.size) return emptyList()
+            val extSize = body.s32be(pos)
+            pos += 4 + extSize
+        } else if (version == 4 && flags and 0x40 != 0) {
+            if (pos + 4 > body.size) return emptyList()
+            pos += body.syncsafe(pos)
+        }
+        if (pos < 0 || pos > body.size) return emptyList()
+
+        val out = ArrayList<ByteArray>()
+        while (pos < body.size) {
+            if (body[pos].toInt() == 0) break
+            if (version == 2) {
+                if (pos + 6 > body.size) break
+                val id = body.ascii(pos, 3)
+                if (!isFrameId(id)) break
+                val frameSize = body.u24be(pos + 3)
+                val payloadStart = pos + 6
+                val payloadEndLong = payloadStart.toLong() + frameSize.toLong()
+                if (payloadEndLong > body.size) break
+                val payloadEnd = payloadEndLong.toInt()
+                val mapped = V22_TO_V23[id]
+                if (mapped != null && mapped !in MANAGED_FRAME_IDS) {
+                    out.add(serializeV23Frame(mapped, body.copyOfRange(payloadStart, payloadEnd)))
+                }
+                pos = payloadEnd
+            } else {
+                if (pos + 10 > body.size) break
+                val id = body.ascii(pos, 4)
+                if (!isFrameId(id)) break
+                val frameSize = if (version == 4) body.syncsafe(pos + 4) else body.s32be(pos + 4)
+                if (frameSize <= 0) break
+                val formatFlags = body.u8(pos + 9)
+                var payloadStart = pos + 10
+                val payloadEndLong = payloadStart.toLong() + frameSize.toLong()
+                if (payloadEndLong > body.size) break
+                val payloadEnd = payloadEndLong.toInt()
+                pos = payloadEnd
+                var unsync = false
+                if (version == 3) {
+                    if (formatFlags and 0xC0 != 0) continue
+                    if (formatFlags and 0x20 != 0) payloadStart += 1
+                } else {
+                    if (formatFlags and 0x0C != 0) continue
+                    if (formatFlags and 0x40 != 0) payloadStart += 1
+                    if (formatFlags and 0x01 != 0) payloadStart += 4
+                    unsync = formatFlags and 0x02 != 0
+                }
+                if (payloadStart > payloadEnd) continue
+                if (id in MANAGED_FRAME_IDS) continue
+                val payload = if (unsync) {
+                    deUnsync(body, payloadStart, payloadEnd)
+                } else {
+                    body.copyOfRange(payloadStart, payloadEnd)
+                }
+                out.add(serializeV23Frame(id, payload))
+            }
+        }
+        return out
+    }
+
+    private fun serializeV23Frame(id: String, payload: ByteArray): ByteArray {
+        val out = ByteArray(10 + payload.size)
+        val idBytes = id.toByteArray(StandardCharsets.ISO_8859_1)
+        System.arraycopy(idBytes, 0, out, 0, 4)
+        out[4] = ((payload.size ushr 24) and 0xFF).toByte()
+        out[5] = ((payload.size ushr 16) and 0xFF).toByte()
+        out[6] = ((payload.size ushr 8) and 0xFF).toByte()
+        out[7] = (payload.size and 0xFF).toByte()
+        out[8] = 0
+        out[9] = 0
+        System.arraycopy(payload, 0, out, 10, payload.size)
+        return out
+    }
+
     /**
      * Bytes of an ID3v2.3 tag with UTF-16 text frames for the edited fields.
+     * [preservedFrames] (see [preservedFrames]) are copied before the managed
+     * frames so unmanaged metadata survives a tag edit.
      * When [cover] is non-empty an APIC frame is written so existing album art
      * survives a tag edit (matching desktop lofty in-place tag mutation).
      */
-    fun buildV23(edit: TrackTagEdit, cover: ByteArray? = null, coverMime: String? = null): ByteArray {
+    fun buildV23(
+        edit: TrackTagEdit,
+        cover: ByteArray? = null,
+        coverMime: String? = null,
+        preservedFrames: List<ByteArray> = emptyList(),
+    ): ByteArray {
         val frames = ByteArrayOutputStream()
+        for (frame in preservedFrames) {
+            if (frame.size >= 10) {
+                val id = String(frame, 0, 4, StandardCharsets.ISO_8859_1)
+                if (id !in MANAGED_FRAME_IDS) frames.write(frame)
+            }
+        }
         writeTextFrame(frames, "TIT2", edit.title)
         if (edit.artist.isNotEmpty()) writeTextFrame(frames, "TPE1", edit.artist)
         if (edit.album.isNotEmpty()) writeTextFrame(frames, "TALB", edit.album)

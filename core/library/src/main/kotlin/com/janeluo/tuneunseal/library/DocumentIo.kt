@@ -63,4 +63,22 @@ interface DocumentIo {
 
     /** Parent directory URI of [uri] when known/authorized; null otherwise. */
     fun parentOf(uri: String): String?
+
+    /**
+     * Canonical identity for [uri] used as `Track.path`, for track IDs,
+     * dedupe and parent/root matching. SAF providers expose the same document
+     * both as a plain `document/<docId>` URI (`ACTION_OPEN_DOCUMENT`) and as a
+     * tree-scoped `tree/<treeId>/document/<docId>` URI (tree scan); SAF
+     * implementations map both forms to the tree-scoped form when the document
+     * lies under a registered tree. Must be idempotent and return [uri]
+     * unchanged when the form cannot be resolved. Non-SAF implementations
+     * keep [uri] as-is.
+     */
+    fun canonicalUri(uri: String): String = uri
+
+    /** Register a tree root for canonicalization/query normalization. */
+    fun registerTreeRoot(treeUri: String) {}
+
+    /** Forget a removed tree root. */
+    fun unregisterTreeRoot(treeUri: String) {}
 }

@@ -386,4 +386,64 @@ class LibraryEngineTest {
         assertNotNull(path)
         assertEquals(File(path!!), cache.find("abc"))
     }
+
+    @Test
+    fun `plain_document_uri_under_tree_canonicalizes_dedupe_lrc_and_edit`() {
+        val io = FakeDocumentIo()
+        val root = io.makeTreeRoot("library")
+        val sub = io.addDirectories(root, "album")
+        val canonical = io.addFile(
+            sub,
+            "song.mp3",
+            AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("Old", lyrics = "embedded")),
+        )
+        val lrc = io.addFile(sub, "song.lrc", "[00:00.00]旧歌词".toByteArray(Charsets.UTF_8))
+        val plain = io.plainUriFor(canonical)
+        val eng = engine(io)
+
+        var library = eng.addRoot(LibraryData(), root).library
+        assertEquals(listOf(canonical), library.tracks.map { it.path })
+        assertEquals("[00:00.00]旧歌词", library.tracks[0].lyrics)
+
+        // ACTION_OPEN_DOCUMENT plain URI of the same physical file must not
+        // create a second track.
+        val imported = eng.addFiles(library, listOf(plain))
+        library = imported.library
+        assertEquals(1, library.tracks.size)
+        assertEquals(canonical, library.tracks[0].path)
+        assertEquals(trackIdForPath(canonical), library.tracks[0].id)
+
+        val scanned = eng.scanFile(plain)
+        assertEquals(canonical, scanned.path)
+        assertEquals("[00:00.00]旧歌词", scanned.lyrics)
+
+        // Tag edit through the plain URI resolves the tree parent, finds and
+        // updates the .lrc sidecar, and keeps the canonical track path.
+        val result = eng.editTags(plain, TrackTagEdit(title = "New", lyrics = "[00:01.00]新歌词"))
+        assertEquals(canonical, result.path)
+        assertEquals("New", TagReader.read(io.bytesOf(result.path)!!, "mp3")!!.title)
+        assertEquals("[00:01.00]新歌词", String(io.bytesOf(lrc)!!, Charsets.UTF_8))
+
+        // A legacy persisted plain-URI track is replaced by the canonical
+        // root-scanned track instead of being kept as an outside-root entry.
+        val oldTrack = library.tracks[0].copy(path = plain, id = trackIdForPath(plain))
+        val legacy = library.copy(tracks = listOf(oldTrack))
+        val rescanned = eng.rescanRoots(legacy).library
+        assertEquals(1, rescanned.tracks.size)
+        assertEquals(listOf(canonical), rescanned.tracks.map { it.path })
+        assertEquals("New", rescanned.tracks[0].title)
+    }
+
+    @Test
+    fun `is_under_root_matches_plain_and_tree_scoped_saf_uris`() {
+        val authority = "com.android.externalstorage.documents"
+        val root = SafUriIdentity.buildTreeRootUri(authority, "primary:Music")
+        val plain = SafUriIdentity.buildDocumentUri(authority, "primary:Music/a.mp3")
+        val treeDoc = SafUriIdentity.buildTreeDocumentUri(authority, "primary:Music", "primary:Music/a.mp3")
+        val other = SafUriIdentity.buildDocumentUri(authority, "primary:Other/a.mp3")
+        assertTrue(LibraryEngine.isUnderRoot(root, root))
+        assertTrue(LibraryEngine.isUnderRoot(plain, root))
+        assertTrue(LibraryEngine.isUnderRoot(treeDoc, root))
+        assertFalse(LibraryEngine.isUnderRoot(other, root))
+    }
 }

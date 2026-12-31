@@ -218,4 +218,56 @@ class TagReaderTest {
         assertNull(TagReader.read(ByteArray(4), "mp3"))
         assertNull(TagReader.read("not audio".toByteArray(), "flac"))
     }
+
+    @Test
+    fun `truncated_or_overflowing_mp4_boxes_do_not_throw`() {
+        // ftyp box (8 bytes, empty payload) followed by a box whose 32-bit
+        // size (0x7FFFFFFF) would overflow `pos + size.toInt()`.
+        val bytes = byteArrayOf(
+            0, 0, 0, 8, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+            0x7F, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+            'm'.code.toByte(), 'o'.code.toByte(), 'o'.code.toByte(), 'v'.code.toByte(),
+        )
+        val parsed = runCatching { TagReader.read(bytes, "m4a") }.exceptionOrNull()
+        assertNull(parsed)
+        assertNull(TagReader.read(bytes, "mp4"))
+        assertTrue(TagReader.mp4Boxes(bytes, 0, bytes.size).size == 1)
+
+        val writeErr = runCatching {
+            TagWriter.apply(bytes, "m4a", TrackTagEdit(title = "x"))
+        }.exceptionOrNull()
+        assertTrue(writeErr is TagWriteException)
+    }
+
+    @Test
+    fun `wav_id3_chunk_with_zero_size_at_eof_is_bounds_safe`() {
+        val bytes = java.io.ByteArrayOutputStream().apply {
+            write("RIFF".toByteArray(Charsets.ISO_8859_1))
+            write(byteArrayOf(12, 0, 0, 0)) // riff size (not trusted)
+            write("WAVE".toByteArray(Charsets.ISO_8859_1))
+            write("id3 ".toByteArray(Charsets.ISO_8859_1))
+            write(byteArrayOf(0, 0, 0, 0)) // chunk size 0 ends at EOF
+        }.toByteArray()
+        val err = runCatching { TagReader.read(bytes, "wav") }.exceptionOrNull()
+        assertNull(err)
+        val parsed = TagReader.read(bytes, "wav")
+        assertNotNull(parsed)
+        assertNull(parsed!!.title)
+
+        // The writer must also survive the empty id3 chunk at EOF.
+        val writeErr = runCatching {
+            TagWriter.apply(bytes, "wav", TrackTagEdit(title = "New"))
+        }.exceptionOrNull()
+        assertNull(writeErr)
+        val written = TagWriter.apply(bytes, "wav", TrackTagEdit(title = "New"))
+        assertEquals("New", TagReader.read(written, "wav")!!.title)
+    }
+
+    @Test
+    fun `ogg_truncated_header_page_returns_without_throwing`() {
+        val full = AudioFixtures.oggVorbis(title = "Old")
+        val cut = full.copyOfRange(0, minOf(full.size, 40))
+        val err = runCatching { TagReader.read(cut, "ogg") }.exceptionOrNull()
+        assertNull(err)
+    }
 }

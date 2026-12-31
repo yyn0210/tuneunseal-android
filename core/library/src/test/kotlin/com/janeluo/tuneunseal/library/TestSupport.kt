@@ -22,6 +22,7 @@ class FakeDocumentIo : DocumentIo {
 
     private val nodes = LinkedHashMap<String, Node>()
     private val parents = HashMap<String, String>()
+    private val aliasToCanonical = HashMap<String, String>()
 
     val readCalls = ArrayList<String>()
     val writeCalls = ArrayList<String>()
@@ -40,6 +41,33 @@ class FakeDocumentIo : DocumentIo {
         nodes[uri] = Node(name, isDirectory = true, mime = "vnd.android.document/directory")
         return uri
     }
+
+    /**
+     * Create a SAF-shaped tree root (`content://test/tree/<name>`). Children
+     * created under it receive tree-scoped document URIs
+     * (`content://test/tree/<name>/document/<name>/<path>`), matching what
+     * `DocumentsContract.buildDocumentUriUsingTree` returns on Android.
+     */
+    fun makeTreeRoot(name: String): String {
+        val uri = SafUriIdentity.buildTreeRootUri("test", name)
+        nodes[uri] = Node(name, isDirectory = true, mime = "vnd.android.document/directory")
+        return uri
+    }
+
+    /**
+     * Return the plain `content://test/document/<docId>` form for a
+     * tree-scoped document URI (what `ACTION_OPEN_DOCUMENT` returns) and
+     * register it so [canonicalUri] maps it back to the tree-scoped form.
+     */
+    fun plainUriFor(uri: String): String {
+        val parsed = SafUriIdentity.parse(uri) as? SafUriIdentity.TreeDocument
+            ?: throw IllegalArgumentException("not a tree document: $uri")
+        val plain = SafUriIdentity.buildDocumentUri(parsed.authority, parsed.docId)
+        aliasToCanonical[plain] = uri
+        return plain
+    }
+
+    private fun resolve(uri: String): String = aliasToCanonical[uri] ?: uri
 
     fun addDirectory(parentUri: String, name: String): String {
         require(nodes[parentUri]?.isDirectory == true) { "parent missing: $parentUri" }
@@ -83,22 +111,31 @@ class FakeDocumentIo : DocumentIo {
 
     fun allUris(): List<String> = nodes.keys.toList()
 
-    private fun childUri(parentUri: String, name: String): String =
-        parentUri.trimEnd('/') + "/" + name
+    private fun childUri(parentUri: String, name: String): String {
+        val parsed = SafUriIdentity.parse(parentUri)
+        return when (parsed) {
+            is SafUriIdentity.TreeRoot ->
+                SafUriIdentity.buildTreeDocumentUri(parsed.authority, parsed.treeId, "${parsed.treeId}/$name")
+            is SafUriIdentity.TreeDocument ->
+                SafUriIdentity.buildTreeDocumentUri(parsed.authority, parsed.treeId, "${parsed.docId}/$name")
+            else -> parentUri.trimEnd('/') + "/" + name
+        }
+    }
 
     private fun requireNode(uri: String): Node =
-        nodes[uri] ?: throw DocumentIoException("文档不存在：$uri")
+        nodes[resolve(uri)] ?: throw DocumentIoException("文档不存在：$uri")
 
-    override fun exists(uri: String): Boolean = nodes.containsKey(uri)
+    override fun exists(uri: String): Boolean = nodes.containsKey(resolve(uri))
 
-    override fun isDirectory(uri: String): Boolean = nodes[uri]?.isDirectory ?: false
+    override fun isDirectory(uri: String): Boolean = nodes[resolve(uri)]?.isDirectory ?: false
 
     override fun listChildren(dirUri: String): List<DocEntry> {
-        if (failList(dirUri)) throw DocumentIoException("模拟读取目录失败")
-        val dir = nodes[dirUri] ?: throw DocumentIoException("目录不存在：$dirUri")
+        val resolved = resolve(dirUri)
+        if (failList(resolved)) throw DocumentIoException("模拟读取目录失败")
+        val dir = nodes[resolved] ?: throw DocumentIoException("目录不存在：$dirUri")
         if (!dir.isDirectory) throw DocumentIoException("不是目录：$dirUri")
         return nodes.entries
-            .filter { parents[it.key] == dirUri }
+            .filter { parents[it.key] == resolved }
             .map { (uri, node) -> DocEntry(uri, node.name, node.isDirectory, node.mime) }
     }
 
@@ -113,7 +150,7 @@ class FakeDocumentIo : DocumentIo {
 
     override fun readBytes(uri: String, maxBytes: Int): ByteArray {
         readCalls.add(uri)
-        if (failRead(uri)) throw DocumentIoException("模拟读取失败")
+        if (failRead(resolve(uri))) throw DocumentIoException("模拟读取失败")
         val node = requireNode(uri)
         if (node.isDirectory) throw DocumentIoException("不能读取目录：$uri")
         if (node.bytes.size > maxBytes) throw DocumentIoException("音频文件过大")
@@ -121,35 +158,40 @@ class FakeDocumentIo : DocumentIo {
     }
 
     override fun createDocument(parentUri: String, displayName: String, mimeType: String): String? {
+        val resolvedParent = resolve(parentUri)
         createCalls.add("$parentUri/$displayName")
-        if (failCreate(parentUri, displayName)) throw DocumentIoException("模拟创建失败")
-        val parent = nodes[parentUri] ?: return null
+        if (failCreate(resolvedParent, displayName)) throw DocumentIoException("模拟创建失败")
+        val parent = nodes[resolvedParent] ?: return null
         if (!parent.isDirectory) return null
-        val uri = childUri(parentUri, displayName)
+        val uri = childUri(resolvedParent, displayName)
         if (nodes.containsKey(uri)) return null
         nodes[uri] = Node(displayName, isDirectory = false, mime = mimeType)
-        parents[uri] = parentUri
+        parents[uri] = resolvedParent
         return uri
     }
 
     override fun writeBytes(uri: String, bytes: ByteArray) {
-        writeCalls.add(uri)
-        if (failWrite(uri, bytes)) throw DocumentIoException("模拟写入失败")
-        val node = requireNode(uri)
+        val resolved = resolve(uri)
+        writeCalls.add(resolved)
+        if (failWrite(resolved, bytes)) throw DocumentIoException("模拟写入失败")
+        val node = requireNode(resolved)
         if (node.isDirectory) throw DocumentIoException("不能写入目录：$uri")
-        node.bytes = transformWrite(uri, bytes).copyOf()
+        node.bytes = transformWrite(resolved, bytes).copyOf()
     }
 
     override fun rename(uri: String, newDisplayName: String): String? {
-        if (failRename(uri, newDisplayName)) return null
-        val node = nodes[uri] ?: return null
-        val parent = parents[uri] ?: return null
+        val resolved = resolve(uri)
+        if (failRename(resolved, newDisplayName)) return null
+        val node = nodes[resolved] ?: return null
+        val parent = parents[resolved] ?: return null
+        val uri = resolved
         val newUri = childUri(parent, newDisplayName)
         if (newUri == uri) {
             nodes[uri] = node.copy(name = newDisplayName)
             return uri
         }
         if (nodes.containsKey(newUri)) return null
+        aliasToCanonical.entries.removeAll { it.value == uri }
         if (node.isDirectory) {
             // Rename subtree URIs.
             val affected = nodes.keys.filter { it == uri || it.startsWith("$uri/") }
@@ -184,17 +226,21 @@ class FakeDocumentIo : DocumentIo {
     }
 
     override fun delete(uri: String): Boolean {
-        if (failDelete(uri)) return false
-        if (!nodes.containsKey(uri)) return false
-        val affected = nodes.keys.filter { it == uri || it.startsWith("$uri/") }.toList()
+        val resolved = resolve(uri)
+        if (failDelete(resolved)) return false
+        if (!nodes.containsKey(resolved)) return false
+        val affected = nodes.keys.filter { it == resolved || it.startsWith("$resolved/") }.toList()
         for (key in affected) {
             nodes.remove(key)
             parents.remove(key)
+            aliasToCanonical.entries.removeAll { it.value == key }
         }
         return true
     }
 
-    override fun parentOf(uri: String): String? = parents[uri]
+    override fun parentOf(uri: String): String? = parents[resolve(uri)]
+
+    override fun canonicalUri(uri: String): String = aliasToCanonical[uri] ?: uri
 }
 
 /** Synthetic audio fixtures (no copyrighted/real audio bytes). */
@@ -498,17 +544,8 @@ object AudioFixtures {
     // Ogg Vorbis / Opus
     // --------------------------------------------------------------------
 
-    fun oggVorbis(
-        title: String = "",
-        artist: String = "",
-        album: String = "",
-        lyrics: String = "",
-        cover: ByteArray? = null,
-        sampleRate: Int = 44100,
-        granule: Long = 44100L,
-        serial: Long = 0x1234L,
-    ): ByteArray {
-        val idPacket = ByteArrayOutputStream().apply {
+    fun vorbisIdPacket(sampleRate: Int = 44100): ByteArray =
+        ByteArrayOutputStream().apply {
             write(1)
             write(ascii("vorbis"))
             le32(0)
@@ -520,6 +557,33 @@ object AudioFixtures {
             write(0xB8)
             write(1) // framing
         }.toByteArray()
+
+    fun vorbisCommentPacket(
+        entries: List<String>,
+        vendor: String = "test-vendor",
+        framing: Boolean = true,
+    ): ByteArray =
+        ByteArrayOutputStream().apply {
+            write(3)
+            write(ascii("vorbis"))
+            write(encodeVorbisComment(vendor, entries))
+            if (framing) write(1) // framing
+        }.toByteArray()
+
+    fun vorbisSetupPacket(): ByteArray =
+        byteArrayOf(5) + ascii("vorbis") + ByteArray(8) { it.toByte() }
+
+    fun oggVorbis(
+        title: String = "",
+        artist: String = "",
+        album: String = "",
+        lyrics: String = "",
+        cover: ByteArray? = null,
+        sampleRate: Int = 44100,
+        granule: Long = 44100L,
+        serial: Long = 0x1234L,
+    ): ByteArray {
+        val idPacket = vorbisIdPacket(sampleRate)
         val comments = ArrayList<String>()
         if (title.isNotEmpty()) comments.add("TITLE=$title")
         if (artist.isNotEmpty()) comments.add("ARTIST=$artist")
@@ -529,13 +593,8 @@ object AudioFixtures {
             val b64 = Base64.getEncoder().encodeToString(flacPictureBlock("image/png", cover))
             comments.add("METADATA_BLOCK_PICTURE=$b64")
         }
-        val commentPacket = ByteArrayOutputStream().apply {
-            write(3)
-            write(ascii("vorbis"))
-            write(encodeVorbisComment("test-vendor", comments))
-            write(1) // framing
-        }.toByteArray()
-        val setupPacket = byteArrayOf(5) + ascii("vorbis") + ByteArray(8) { it.toByte() }
+        val commentPacket = vorbisCommentPacket(comments)
+        val setupPacket = vorbisSetupPacket()
         return buildOggStream(
             serial = serial,
             idPacket = idPacket,

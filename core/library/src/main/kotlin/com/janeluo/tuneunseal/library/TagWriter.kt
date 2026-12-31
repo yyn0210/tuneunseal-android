@@ -17,12 +17,12 @@ internal class TagWriteException(message: String) : Exception(message)
  *
  * Supported write containers: MP3 (ID3v2.3), FLAC (Vorbis Comment), WAV
  * (embedded ID3 chunk), MP4/M4A (`ilst`) and Ogg Vorbis/Opus (comment packet).
- * AIFF/AAC are read-only in M1-B and rejected with
+ * AIFF/AAC/ALAC are read-only in M1-B and rejected with
  * `该音频格式不支持写入标签`.
  */
 internal object TagWriter {
 
-    private val WRITABLE_EXTENSIONS = setOf("mp3", "flac", "wav", "m4a", "mp4", "alac", "ogg", "oga")
+    private val WRITABLE_EXTENSIONS = setOf("mp3", "flac", "wav", "m4a", "mp4", "ogg", "oga")
 
     fun isWritableExtension(ext: String): Boolean =
         ext.lowercase(Locale.ROOT).trimStart('.') in WRITABLE_EXTENSIONS
@@ -33,7 +33,7 @@ internal object TagWriter {
             "mp3" -> applyMp3(bytes, edit)
             "flac" -> applyFlac(bytes, edit)
             "wav" -> applyWav(bytes, edit)
-            "m4a", "mp4", "alac" -> applyMp4(bytes, edit)
+            "m4a", "mp4" -> applyMp4(bytes, edit)
             "ogg", "oga" -> applyOgg(bytes, edit)
             else -> throw TagWriteException("该音频格式不支持写入标签")
         }
@@ -68,7 +68,12 @@ internal object TagWriter {
             throw TagWriteException("读取音频标签失败：无法识别音频容器")
         }
         val oldFields = if (oldTagLen > 0) Id3.parseV2(bytes, 0) else null
-        val tag = Id3.buildV23(edit, oldFields?.coverBytes, oldFields?.coverMime)
+        val preserved = if (oldTagLen > 0) {
+            Id3.preservedFrames(bytes, 0, minOf(oldTagLen, bytes.size))
+        } else {
+            emptyList()
+        }
+        val tag = Id3.buildV23(edit, oldFields?.coverBytes, oldFields?.coverMime, preserved)
         val audio = if (audioStart < bytes.size) bytes.copyOfRange(audioStart, bytes.size) else ByteArray(0)
         val out = ByteArray(tag.size + audio.size)
         System.arraycopy(tag, 0, out, 0, tag.size)
@@ -244,15 +249,17 @@ internal object TagWriter {
         val chunks = ArrayList<Pair<String, ByteArray>>()
         var oldCover: ByteArray? = null
         var oldCoverMime: String? = null
+        val preservedFrames = ArrayList<ByteArray>()
         var pos = 12
         while (pos + 8 <= bytes.size) {
             val id = bytes.ascii(pos, 4)
             val size = bytes.u32le(pos + 4)
             val dataStart = pos + 8
-            if (size < 0 || dataStart + size > bytes.size) {
+            val dataEnd = dataStart.toLong() + size
+            if (size < 0 || dataEnd > bytes.size) {
                 throw TagWriteException("读取音频标签失败：WAV 数据块损坏")
             }
-            val data = bytes.copyOfRange(dataStart, dataStart + size.toInt())
+            val data = bytes.copyOfRange(dataStart, dataEnd.toInt())
             if (id == "id3 " || id == "ID3 ") {
                 if (data.size >= 10 && data.ascii(0, 3) == "ID3") {
                     val parsed = Id3.parseV2(data, 0)
@@ -260,15 +267,16 @@ internal object TagWriter {
                         oldCover = parsed.coverBytes
                         oldCoverMime = parsed.coverMime
                     }
+                    preservedFrames.addAll(Id3.preservedFrames(data, 0, data.size))
                 }
             } else {
                 chunks.add(id to data)
             }
-            val next = dataStart.toLong() + size + (size and 1L)
+            val next = dataEnd + (size and 1L)
             if (next <= pos || next > bytes.size) break
             pos = next.toInt()
         }
-        chunks.add("id3 " to Id3.buildV23(edit, oldCover, oldCoverMime))
+        chunks.add("id3 " to Id3.buildV23(edit, oldCover, oldCoverMime, preservedFrames))
 
         val body = ByteArrayOutputStream()
         for ((id, data) in chunks) {
@@ -306,9 +314,9 @@ internal object TagWriter {
             } else if (size == 0L) {
                 size = (end - pos).toLong()
             }
-            if (size < header || size > Int.MAX_VALUE) break
-            val boxEnd = pos + size.toInt()
-            if (boxEnd > end) break
+            val boxEndLong = pos.toLong() + size
+            if (size < header || boxEndLong > end.toLong()) break
+            val boxEnd = boxEndLong.toInt()
             out.add(RawBox(type, bytes.copyOfRange(pos, boxEnd)))
             pos = boxEnd
         }
@@ -445,8 +453,9 @@ internal object TagWriter {
             } else if (size == 0L) {
                 size = (bytes.size - pos).toLong()
             }
-            if (size < header || size > Int.MAX_VALUE) break
-            val boxEnd = pos + size.toInt()
+            val boxEndLong = pos.toLong() + size
+            if (size < header || boxEndLong > bytes.size.toLong()) break
+            val boxEnd = boxEndLong.toInt()
             if (type == "moov") {
                 moovStart = pos
                 moovEnd = boxEnd
@@ -515,9 +524,9 @@ internal object TagWriter {
             } else if (size == 0L) {
                 size = (end - pos).toLong()
             }
-            if (size < header || size > Int.MAX_VALUE) return
-            val boxEnd = pos + size.toInt()
-            if (boxEnd > end) return
+            val boxEndLong = pos.toLong() + size
+            if (size < header || boxEndLong > end.toLong()) return
+            val boxEnd = boxEndLong.toInt()
             if (type in CONTAINER_BOXES) {
                 patchChunkOffsetsRange(bytes, pos + header, boxEnd, delta)
             } else if (type == "stco") {
@@ -598,21 +607,34 @@ internal object TagWriter {
         val pages = parseOggHeaders(bytes)
         if (pages.isEmpty()) throw TagWriteException("读取音频标签失败：无法识别音频容器")
         val serial = pages.first().serial
-        // Reassemble packets of the first logical stream, tracking the page
-        // index at which each packet completes.
+        // Reassemble only the header packets of the first logical stream
+        // (Vorbis: 3, Opus: 2); audio packets stay in their original pages and
+        // are copied later without buffering them.
         val packets = ArrayList<ByteArray>()
         val packetEndPage = ArrayList<Int>()
         val current = ByteArrayOutputStream()
-        for ((pageIndex, page) in pages.withIndex()) {
+        var requiredPackets = 0
+        loop@ for ((pageIndex, page) in pages.withIndex()) {
             if (page.serial != serial) continue
             var p = page.payloadStart
             for (seg in page.segments) {
                 current.write(bytes, p, seg)
                 p += seg
                 if (seg < 255) {
-                    packets.add(current.toByteArray())
+                    val packet = current.toByteArray()
                     current.reset()
+                    packets.add(packet)
                     packetEndPage.add(pageIndex)
+                    if (packets.size == 1) {
+                        val first = packet
+                        val isOpus = first.size >= 8 && first.ascii(0, 8) == "OpusHead"
+                        val isVorbis = first.size >= 7 && first.u8(0) == 1 && first.ascii(1, 6) == "vorbis"
+                        if (!isOpus && !isVorbis) {
+                            throw TagWriteException("读取音频标签失败：无法识别音频容器")
+                        }
+                        requiredPackets = if (isVorbis) 3 else 2
+                    }
+                    if (requiredPackets > 0 && packets.size >= requiredPackets) break@loop
                 }
             }
         }
@@ -622,22 +644,38 @@ internal object TagWriter {
         val isVorbis = first.size >= 7 && first.u8(0) == 1 && first.ascii(1, 6) == "vorbis"
         if (!isOpus && !isVorbis) throw TagWriteException("读取音频标签失败：无法识别音频容器")
         val headerPackets = if (isVorbis) 3 else 2
-        if (packets.size < 2) throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
+        if (packets.size < headerPackets) {
+            throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
+        }
 
         val comment = packets[1]
-        val prefixLen = if (isVorbis) {
-            if (comment.size < 7) throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
-            7
+        val prefixLen: Int
+        val hasFraming: Boolean
+        if (isVorbis) {
+            if (comment.size < 7 || comment.u8(0) != 3 || comment.ascii(1, 6) != "vorbis") {
+                throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
+            }
+            val setup = packets[2]
+            if (setup.size < 7 || setup.u8(0) != 5 || setup.ascii(1, 6) != "vorbis") {
+                throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
+            }
+            prefixLen = 7
+            if (comment.size <= prefixLen || comment[comment.size - 1].toInt() != 1) {
+                throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
+            }
+            hasFraming = true
         } else {
-            if (comment.size < 8) throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
-            8
+            if (comment.size < 8 || comment.ascii(0, 8) != "OpusTags") {
+                throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
+            }
+            prefixLen = 8
+            hasFraming = false
         }
-        // For Vorbis a trailing framing byte (0x01) follows the comment block.
-        val hasFraming = isVorbis && comment.size > prefixLen && comment[comment.size - 1].toInt() == 1
         val commentEnd = if (hasFraming) comment.size - 1 else comment.size
         val oldComment = parseVorbisCommentBlock(comment, prefixLen, commentEnd)
-        val vendor = oldComment?.vendor?.ifEmpty { null } ?: "TuneUnseal"
-        val entries = rebuildCommentEntries(oldComment?.entries ?: emptyList(), edit)
+            ?: throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
+        val vendor = oldComment.vendor.ifEmpty { "TuneUnseal" }
+        val entries = rebuildCommentEntries(oldComment.entries, edit)
         val commentBlock = encodeVorbisCommentBlock(vendor, entries)
         val newComment = ByteArrayOutputStream()
         newComment.write(comment, 0, prefixLen)
@@ -683,9 +721,12 @@ internal object TagWriter {
     }
 
     /**
-     * Paginate the header packets starting at [startSeq]. The first page has
-     * headerType 0; continuation pages set the continued flag. All pages
-     * except the last get granule -1.
+     * Paginate the header packets starting at [startSeq]. Pages are split at
+     * packet boundaries when possible; only a packet larger than a full page
+     * (255 lacing segments) is split across pages. A page's continued flag
+     * (bit 0) is set only when its first segment continues an unfinished
+     * packet from the previous page (previous page's last lacing value 255).
+     * All pages except the last get granule -1.
      */
     private fun paginatePackets(
         packets: List<ByteArray>,
@@ -694,6 +735,7 @@ internal object TagWriter {
         finalGranule: Long,
     ): List<ByteArray> {
         val lacing = ArrayList<Int>()
+        val packetEnds = ArrayList<Int>()
         for (packet in packets) {
             var remaining = packet.size
             while (remaining >= 255) {
@@ -701,29 +743,49 @@ internal object TagWriter {
                 remaining -= 255
             }
             lacing.add(remaining)
+            packetEnds.add(lacing.size)
         }
-        val stream = ByteArrayOutputStream()
-        for (packet in packets) stream.write(packet)
-        val all = stream.toByteArray()
+        val all = concat(packets)
         val pages = ArrayList<ByteArray>()
         var segIndex = 0
         var payloadPos = 0
         var seq = startSeq
-        var first = true
+        var packetIdx = 0
         while (segIndex < lacing.size) {
-            val take = minOf(255, lacing.size - segIndex)
-            val segments = IntArray(take) { lacing[segIndex + it] }
+            val pageStartSeg = segIndex
+            var segmentsOnPage = 0
+            while (segIndex < lacing.size && segmentsOnPage < 255) {
+                while (packetIdx < packetEnds.size && packetEnds[packetIdx] <= segIndex) packetIdx += 1
+                if (packetIdx >= packetEnds.size) break
+                val packetEnd = packetEnds[packetIdx]
+                val needed = packetEnd - segIndex
+                val room = 255 - segmentsOnPage
+                if (needed <= room) {
+                    segIndex = packetEnd
+                    segmentsOnPage += needed
+                } else if (segmentsOnPage == 0) {
+                    // A single packet larger than one page: fill the page and
+                    // continue the packet on the next page.
+                    segIndex += room
+                    segmentsOnPage += room
+                    break
+                } else {
+                    // Start the next packet on a fresh page at a packet boundary.
+                    break
+                }
+            }
+            val count = segIndex - pageStartSeg
+            val segments = IntArray(count) { lacing[pageStartSeg + it] }
             var payloadLen = 0
-            for (s in segments) payloadLen += s
+            for (seg in segments) payloadLen += seg
             val payload = all.copyOfRange(payloadPos, payloadPos + payloadLen)
-            val lastPage = segIndex + take >= lacing.size
+            val lastPage = segIndex >= lacing.size
             val granule = if (lastPage) finalGranule else -1L
-            val headerType = if (first) 0 else 1
+            val continued = pageStartSeg > 0 && lacing[pageStartSeg - 1] == 255
+            val headerType = if (continued) 1 else 0
             pages.add(buildOggPageRaw(payload, segments, serial, seq, granule, headerType))
-            segIndex += take
             payloadPos += payloadLen
             seq += 1
-            first = false
         }
         return pages
     }
