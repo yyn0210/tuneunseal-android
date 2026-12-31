@@ -12,7 +12,8 @@ describes only what exists in this repository today.
 ## Status and scope (M0)
 
 - Application ID / package: `com.janeluo.tuneunseal`
-- `minSdk 26`, `targetSdk 36`, `compileSdk 36`, JDK 17, Gradle 8.14.3, AGP 8.13.2, Kotlin 2.2.21
+- Device range: `minSdk 28` (Android 9+), `targetSdk 36`, `compileSdk 36`; arm64-v8a physical devices
+  and x86_64 emulators; JDK 17, Gradle 8.14.3, AGP 8.13.2, Kotlin 2.2.21
 - UI: single `MainActivity` with a Compose Material 3 placeholder screen (dark/light theme)
 - Modules: 8 `core/*` + 11 `feature/*` + `app` (all wired, feature code intentionally empty)
 - Build logic: convention plugins in `build-logic/`, version catalog in `gradle/libs.versions.toml`
@@ -22,13 +23,12 @@ describes only what exists in this repository today.
   regression tests
 - Spike report (generic public conclusions): [`docs/spikes/0001-chicory-art.md`](docs/spikes/0001-chicory-art.md)
 
-### Known limitations from the M0 spike
+### Device range and known limitations from the M0 spike
 
-1. **Chicory 1.7.5 does not run on Android 8.0/8.1 (API 26/27).** Its interpreter initializes
-   `java.lang.invoke.VarHandle` (absent before API 28), failing in `ByteBufferMemory`/`ByteArrayMemory`
-   and `OpcodeImpl.<clinit>`. The app shell installs and launches on API 26, but plugin calls fail with
-   `NoClassDefFoundError`. API 28/34/36 emulators loaded and called real local `.tupkg` packages.
-   Raising `minSdk` to 28 or adding a fallback runtime remains a product decision (D2/D3).
+1. **Minimum supported API is 28 (Android 9).** API 26/27 (Android 8.0/8.1) are **not supported**:
+   Chicory 1.7.5 depends on `java.lang.invoke.VarHandle` (added in API 28) in `ByteBufferMemory`,
+   `ByteArrayMemory` and `OpcodeImpl.<clinit>`, so plugins cannot run on 26/27 and the overall minimum
+   is API 28. API 28/34/36 emulators loaded and called real local `.tupkg` packages.
 2. **Emulator timings are not uniformly within proposed call budgets.** Some packages are fast, while
    others show cold ART/JIT outliers or spend seconds in guest compute under emulation. Emulator results
    are not treated as final acceptance, real arm64 hardware was not measured in M0, and per-package

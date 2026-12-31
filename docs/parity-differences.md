@@ -18,12 +18,13 @@ honestly instead of claiming parity.
 
 | Area | Desktop v0.6.1 | Android port | Status / milestone |
 | --- | --- | --- | --- |
+| Supported device range | Windows/macOS desktop | Android 9+ (`minSdk 28`, `targetSdk/compileSdk 36`); arm64-v8a physical devices and x86_64 emulators; API 26/27 (Android 8.0/8.1) are not supported | M0 baseline |
 | Window chrome / tray | Custom title bar, system tray, mini window | No system tray; mapped to notification, lock-screen/MediaSession, media keys, foreground service | M2/M7 |
 | Global hotkeys | Global shortcuts | Media-button/lock-screen controls instead; no arbitrary global hotkeys | M2 |
 | Audio playback | Desktop audio backend + equalizer/DSP | Media3/ExoPlayer + Android audio effects; `playbackSpeed` pitch behavior decision D5 pending | M2/M3 |
 | Background work | Desktop background threads | Android background limits: foreground service (`mediaPlayback` / `dataSync`) or WorkManager with visible notification | M2/M5 |
 | Plugin CLI | Built-in plugin terminal commands | No plugin terminal CLI; debug-only host entry allowed | M4 / D-CLI |
-| File access | Direct filesystem paths | SAF (`ACTION_OPEN_DOCUMENT_TREE`, persistent URI grants) + MediaStore Downloads on API 29+; API 26–28 fall back to public Downloads/permission or app-private storage | M1/M5 |
+| File access | Direct filesystem paths | SAF (`ACTION_OPEN_DOCUMENT_TREE`, persistent URI grants) + MediaStore Downloads on API 29+; API 28 (`minSdk`) falls back to public Downloads/permission or app-private storage | M1/M5 |
 | Atomic file operations | POSIX rename/hard links | SAF lacks hard links/POSIX rename guarantees; use “validate → unique name → create/fail → cleanup temp” and unique ` (n)` suffixes to avoid overwriting | M5 |
 | M3U import/export | Windows drive letters / UNC path handling | SAF URIs and content:// paths instead of absolute paths; export semantics decision D-M3U pending | M1/M2 |
 | Auto update | Windows Authenticode / macOS codesign + notarization; optional env URL | No env-var update endpoint; only settings URL; APK Signature Scheme / embedded certificate digest replaces Authenticode/codesign; fail-closed until signing pipeline exists | M6 / D7, D8 |
@@ -36,7 +37,7 @@ honestly instead of claiming parity.
 | Area | Detail | Evidence / next step |
 | --- | --- | --- |
 | UI | Single Activity with a placeholder Compose screen; no navigation, no legal first-run gate | M1+ replaces `ShellPlaceholder`; legal gate is M7 |
-| Plugin runtime on API 26/27 | Stock Chicory 1.7.5 fails with `NoClassDefFoundError: java.lang.invoke.VarHandle` (in `ByteBufferMemory`, `ByteArrayMemory`, `OpcodeImpl.<clinit>`) even though the app shell itself launches | `docs/spikes/0001-chicory-art.md` (generic conclusions); decision D2/D3: raise minSdk to 28, accept degraded API 26/27, or add wasmtime/patched runtime |
+| Plugin runtime on API 26/27 | Not supported: `minSdk 28` (Android 9+) excludes API 26/27 (Android 8.0/8.1) because Chicory 1.7.5 depends on `java.lang.invoke.VarHandle` (added in API 28) and cannot run plugins there | D2/D3 resolved: `minSdk 28`, Chicory 1.7.5 retained; see `docs/spikes/0001-chicory-art.md` (generic conclusions) |
 | Plugin runtime on API 28/34/36 | Works: real local `.tupkg` packages parse, instantiate and return valid error envelopes with `host_offline`; timeout/memory/isolation invariants pass | Per-package timings are emulator-only and kept in the internal Multica record; arm64 device not yet measured |
 | Plugin runtime dependency in app | `core/plugin-host` is not on the app's default runtime classpath in M0; only instrumentation tests and `-PmeasurePluginHost=true` size builds include it | M4 wires it into the app with permission/audit UI |
 | Plugin execution model | Chicory runs on a per-call worker thread and interrupts on timeout; wasmtime uses epoch interruption. Semantics verified for infinite loops, recovery, and 64 MiB grow trap | M4 should add concurrency caps/audit and re-run on real devices |
