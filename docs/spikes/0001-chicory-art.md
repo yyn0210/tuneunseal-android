@@ -16,13 +16,12 @@
    instantiate, execute and return valid JSON error envelopes through the full `WasiPreview1` + host
    stub contract, with zero runtime failures across 3 parse cycles × 2 calls each per package. Timeout,
    64 MiB memory-limit trap, per-call isolation and offline HTTP stub invariants all pass.
-2. **Chicory 1.7.5 does not run on Android API 26.** Plugin instantiation fails with
-   `NoClassDefFoundError` for `java.lang.invoke.VarHandle` (introduced in API 28) inside
-   `ByteBufferMemory`/`ByteArrayMemory`/`OpcodeImpl.<clinit>`. The M0 app shell itself installs and
-   launches on API 26; only the plugin runtime fails. API 27 is untested locally, but the same API 28
-   floor applies (`VarHandle` is absent on 26/27). **The confirmed `minSdk 26` default is therefore not
-   compatible with the primary Chicory runtime**; recommendation is `minSdk 28` (decision D2) or a
-   wasmtime NDK/JNI fallback for 26/27.
+2. **Chicory 1.7.5 does not run on Android API 26/27 (Android 8.0/8.1).** On API 26, plugin
+   instantiation fails with `NoClassDefFoundError` for `java.lang.invoke.VarHandle` (introduced in
+   API 28) inside `ByteBufferMemory`/`ByteArrayMemory`/`OpcodeImpl.<clinit>`. API 27 is untested locally,
+   but `VarHandle` is absent there too. **API 26/27 are therefore not supported and the project baseline
+   is `minSdk 28` (Android 9+)** (D2/D3 resolved by the product owner on 2026-12-31); the supported
+   device range is arm64-v8a physical devices plus x86_64 emulators.
 3. **Timing thresholds are not uniformly met on emulators.** Results vary by package and emulator:
    some packages stay well within tens of milliseconds, while some show cold ART/JIT outliers and others
    spend seconds in guest compute under Chicory's interpreter on software-emulated x86_64. Real
@@ -38,7 +37,8 @@
 ## 1. Environment
 
 Build: JDK 17.0.4.1, Gradle 8.14.3, AGP 8.13.2, Kotlin 2.2.21, core library desugaring
-`desugar_jdk_libs 2.1.5`, `compileSdk/targetSdk 36`, `minSdk 26`.
+`desugar_jdk_libs 2.1.5`, `compileSdk/targetSdk 36`, `minSdk 28` (Android 9+; the API 26 row below is
+the M0 measurement that established the minimum).
 
 | Run | Android | ABI | Runtime max heap | Rendering |
 | --- | --- | --- | --- | --- |
@@ -93,9 +93,9 @@ timings and verdicts) are retained only in the internal Multica attachment.
 - **API 28, 34 and 36:** harness `OK`, `failures=[]`. Every staged package parsed, instantiated and
   returned 6/6 syntactically valid plugin error envelopes because the host stub is offline; 0 runtime
   exceptions and 0 success envelopes.
-- **API 26:** every staged package parsed, but every call failed during instantiation with the
-  `VarHandle` `NoClassDefFoundError` described in section 5; timeout/interrupt and isolation checks
-  still passed, while the memory-limit invariant failed with the same class-load failure.
+- **API 26 (unsupported):** every staged package parsed, but every call failed during instantiation
+  with the `VarHandle` `NoClassDefFoundError` described in section 6; timeout/interrupt and isolation
+  checks still passed, while the memory-limit invariant failed with the same class-load failure.
 - **Timing (emulator only):** mixed. Some packages complete calls in tens of milliseconds; some have
   occasional cold ART/JIT outliers; some exceed the proposed per-call budgets on API 34/36 because of
   guest-side compute cost, emulator interpreter overhead, and offline-stub interaction. These numbers
@@ -147,16 +147,12 @@ Timeout implementation: each call runs on a fresh daemon worker thread; the call
 `插件调用超时（plugin call timeout，N 毫秒）`. The worker is always a fresh instance, so a stuck
 invocation cannot poison later calls.
 
-## 6. API 26 failure (blocking finding for `minSdk 26`)
+## 6. API 26 failure (why API 26/27 are unsupported)
 
-The M0 app shell (`app-debug.apk`, `com.janeluo.tuneunseal/.MainActivity`) installs, launches and
-renders on the API 26 emulator (`am start -W` status ok, `mResumedActivity` is MainActivity, UI dump
-shows the shell text, no crash). The Java test suite/desugaring keeps the app buildable with
-`minSdk 26`.
-
-However, running `SpikeInstrumentedTest` on API 26 fails: **all staged packages parse successfully but
-every call fails during instantiation**, producing 31 harness failures (30 calls + the `memoryLimit`
-invariant). Representative stack trace:
+During M0, the app was measured on an API 26 emulator before the minimum API decision. Running
+`SpikeInstrumentedTest` on API 26 fails: **all staged packages parse successfully but every call fails
+during instantiation**, producing 31 harness failures (30 calls + the `memoryLimit` invariant).
+Representative stack trace:
 
 ```text
 Caused by: java.lang.NoClassDefFoundError: com.dylibso.chicory.runtime.ByteBufferMemory
@@ -190,19 +186,13 @@ still failed in `OpcodeImpl.<clinit>` (`NoClassDefFoundError` at `boxForTable`/o
 workaround was removed and the code left clean. Patching `OpcodeImpl` would mean forking core
 Chicory internals and was not justified inside M0.
 
-Options for decision D2:
-
-1. **Raise `minSdk` to 28 (recommended).** Keeps Chicory 1.7.5, no fork/native code; loses API 26/27
-   (Android 8.0/8.1) devices. The app shell already runs on 28/34/36 and all runtime invariants pass.
-2. Keep `minSdk 26` and explicitly declare plugin runtime unavailable on 26/27 (degraded mode), or
-   gate plugin features at runtime. Not a good user experience; if product accepts, document in
-   `docs/parity-differences.md` and `SECURITY.md`.
-3. Add a wasmtime NDK/JNI fallback for 26/27 (or as the main runtime if arm64 benchmarks fail
-   thresholds). Carries NDK build, per-ABI native artifacts and JNI safety burden; not justified yet
-   beyond 26/27 support.
+Decision (D2/D3, 2026-12-31): **raise `minSdk` to 28 (Android 9+)**. API 26/27 (Android 8.0/8.1) are
+outside the supported range; Chicory 1.7.5 is retained with no fork and no wasmtime NDK/JNI switch, and
+the app shell ships on the supported range only (API 28/34/36 passed all runtime invariants).
 
 API 27 itself was not run locally (no API 27 system image/AVD installed); because `VarHandle` is
-absent on both 26 and 27, the same failure is expected. This is an inference, not a measurement.
+absent on both 26 and 27, the same failure is expected. This is an inference, not a measurement, and
+API 27 is out of support under `minSdk 28`.
 
 ## 7. APK size delta (R8)
 
@@ -245,9 +235,9 @@ is roughly 200–550 KB; re-measure after wiring plugin-host into the app.
 
 ## 9. M4 implementation notes
 
-1. **Resolve `minSdk` / runtime before wiring plugin-host into the app.** If D2 chooses `minSdk 28`,
-   document the supported range everywhere (README, SECURITY, parity differences) and remove the
-   API 26 claim. If 26/27 must be supported, budget wasmtime NDK/JNI in M4, not a Chicory fork.
+1. **Supported API range is fixed at `minSdk 28` (Android 9+).** Keep README, SECURITY, ADR and parity
+   differences in sync and do not reintroduce API 26/27 support claims. If 26/27 support is ever
+   required, budget wasmtime NDK/JNI in a future milestone, not a Chicory fork.
 2. **Benchmark on arm64 hardware first.** Emulator x86_64 numbers are noisy and pessimistic for
    compute-heavy packages and show cold ART/JIT outliers. Run `SpikeInstrumentedTest` on a real
    arm64-v8a device (repeat 3–5 times, report median and p95) before locking thresholds; evaluate
@@ -272,10 +262,9 @@ is roughly 200–550 KB; re-measure after wiring plugin-host into the app.
 8. **Dependency footprint.** `core:plugin-host` currently depends on Chicory `runtime`, `wasi`,
    `log`, `wasm` plus kotlinx-serialization; keep desugaring enabled (Chicory references
    `List.copyOf`/`Map.copyOf`) and re-run lint/SBOM when M4 promotes it to an app dependency.
-9. **API 26/27 error surface.** If degraded mode is chosen, app-level feature gating must check
-   `Build.VERSION.SDK_INT >= 28` before offering plugin install/call; the runtime itself throws a
-   readable Chinese `PluginCallException` (`插件实例化失败：...VarHandle...`) but its message is
-   class-init dependent after the first failure, so gating in UI is preferable.
+9. **Unsupported API 26/27.** `minSdk 28` prevents installation on API 26/27, so no runtime feature gate
+   is needed for them. If a lower `minSdk` is ever revisited, guard plugin install/call with
+   `Build.VERSION.SDK_INT >= 28` and surface a readable message.
 10. **Test coverage for M4.** Keep the 12 JVM unit tests and 4 device invariants; add instrumented
     tests for concurrent calls, cancellation under load, host allowlist enforcement, malformed
     envelopes, size caps, and long-running plugin recovery on the minimum supported API. The public
@@ -286,8 +275,8 @@ is roughly 200–550 KB; re-measure after wiring plugin-host into the app.
 - **arm64-v8a real device**: not connected/available; timings, PSS and R8-on-device behaviour on
   physical hardware are unconfirmed. Needed: an arm64 device with `adb` access; run
   `connectedDebugAndroidTest -PspikeDir=<local dir>` and record the same JSON.
-- **API 27**: not measured; expected to fail identically (VarHandle absent); needs an API 27 image
-  if a definitive measured statement is required.
+- **API 27**: not measured; expected to fail identically (`VarHandle` absent) and out of support under
+  `minSdk 28`. An API 27 image is needed only if a definitive measured statement is required.
 - **Live-network plugin success envelopes**: not measured by design (offline host stub,
   `host_offline`); all real-package calls returned valid error envelopes, not successful search
   results. Needed in M5 after host permission/allowlist implementation.

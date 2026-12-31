@@ -1,6 +1,6 @@
 # ADR-0001: Android tech stack and plugin runtime
 
-- Status: Accepted for M0 (with open decisions D2/D3 recorded below)
+- Status: Accepted for M0 (D2/D3 resolved: `minSdk 28`, Chicory 1.7.5 retained)
 - Date: 2026-12-31
 - Scope: `tuneunseal-android` repository baseline and plugin-host runtime spike
 - Related: desktop v0.6.1 (public baseline); full internal plugin test evidence is kept in the
@@ -26,7 +26,7 @@ with real `.tupkg` packages supplied locally via `-PspikeDir` (never committed).
   (`com.janeluo.tuneunseal.MainActivity`). Business logic is rewritten in Kotlin rather than binding the
   Rust desktop core; Rust stays relevant only if a native wasmtime fallback is chosen later.
 - **JDK 17**, **Gradle 8.14.3** (wrapper pinned with distribution SHA-256), **AGP 8.13.2**,
-  `compileSdk/targetSdk 36`, `minSdk 26` (as confirmed by the product owner), `applicationId`
+  `compileSdk/targetSdk 36`, `minSdk 28` (Android 9+; D2 resolved 2026-12-31), `applicationId`
   `com.janeluo.tuneunseal`.
 - **Multi-module layout**: `app`, `core/{model,store,library,playback,plugin-host,online,update,legal}`,
   and `feature/{home,library,playlists,search,player,lyrics,equalizer,online,plugins,settings,update}`.
@@ -71,23 +71,24 @@ with real `.tupkg` packages supplied locally via `-PspikeDir` (never committed).
   declared value so Rust data segments remain valid.
 - **Host-side bounds**: request/result size caps, method name/error envelope validation, strict UTF-8
   decoding, and bounded logs mirror desktop `runtime.rs`.
-- **Chicory 1.7.5 on Android 8.0/8.1 (API 26/27) fails** because `ByteBufferMemory`, `ByteArrayMemory`
-  and `OpcodeImpl.<clinit>` reference `java.lang.invoke.VarHandle`, which only exists on API 28+. The app
-  shell itself launches on API 26, but plugin instantiation throws `NoClassDefFoundError`. This is an
-  upstream compatibility limit, not a configuration issue; core library desugaring cannot backport
-  `VarHandle`.
+- **Device range: `minSdk 28` (Android 9+).** API 26/27 (Android 8.0/8.1) are **not supported**:
+  Chicory 1.7.5 depends on `java.lang.invoke.VarHandle` (added in API 28) in `ByteBufferMemory`,
+  `ByteArrayMemory` and `OpcodeImpl.<clinit>`, so plugin calls cannot run there and the overall minimum
+  is API 28. Core library desugaring cannot backport `VarHandle`. This is an upstream compatibility
+  limit, not a configuration issue; the product owner decided D2/D3 on 2026-12-31 to raise `minSdk` to
+  28 and keep Chicory 1.7.5. Supported devices are arm64-v8a physical devices and x86_64 emulators;
+  `targetSdk`/`compileSdk` remain 36.
 - **Spike scope and results** (generic): real `.tupkg` packages were discovered at runtime from a
-  local-only `-PspikeDir`, labelled anonymously `plugin-1..N`, and tested on API 26/28/34/36 emulators.
-  API 28/34/36 pass parse/instantiate/call and all runtime invariants; API 26 fails as above. Full
-  per-package results, timings and manifest permissions stay in the internal Multica record.
+  local-only `-PspikeDir`, labelled anonymously `plugin-1..N`, and tested on API 28/34/36 emulators.
+  API 28/34/36 pass parse/instantiate/call and all runtime invariants. Full per-package results, timings
+  and manifest permissions stay in the internal Multica record.
 
 #### Why not wasmtime via NDK/JNI now
 
 Wasmtime would give exact desktop semantics (epoch interruption, `StoreLimits`, same WASI p1), but adds an
-NDK/JNI bridge, native artifacts per ABI, and native debugging cost. The spike shows Chicory works on
-API 28/34/36 and satisfies isolation/timeout/memory invariants; switching runtimes is not justified while
-the failure is limited to API 26/27 and emulator timing variance. The alternative remains available if
-the product decides to keep `minSdk 26` for plugin support or real-device benchmarks fail thresholds.
+NDK/JNI bridge, native artifacts per ABI, and native debugging cost. The spike shows Chicory works on the
+supported range (API 28/34/36) and satisfies isolation/timeout/memory invariants; D3 keeps Chicory 1.7.5
+and re-evaluates only if real arm64-device benchmarks fail thresholds.
 
 ### 3. Compliance and supply chain
 
@@ -113,17 +114,17 @@ the product decides to keep `minSdk 26` for plugin support or real-device benchm
 
 ## Consequences and open decisions
 
-- **D2 (minSdk / device range)**: `minSdk` is currently 26 per the confirmed default, but plugin runtime
-  requires API 28+ with stock Chicory 1.7.5. Recommend raising `minSdk` to 28, or explicitly accepting
-  degraded no-plugin behavior on 26/27, or funding a wasmtime/patched-runtime fallback.
-- **D3 (runtime)**: Keep Chicory 1.7.5 for API 28+; re-evaluate only after arm64 real-device benchmarks.
-  Emulator measurements are noisy and some packages exceed proposed per-call budgets on API 34/36; the
-  per-package data is in the internal Multica record.
+- **D2 (minSdk / device range) — resolved:** `minSdk 28` (Android 9+); `targetSdk/compileSdk 36`;
+  supported devices are arm64-v8a physical devices and x86_64 emulators. API 26/27 (Android 8.0/8.1)
+  are not supported because Chicory 1.7.5 depends on `java.lang.invoke.VarHandle` and cannot run
+  plugins there, so the overall minimum is API 28.
+- **D3 (runtime) — resolved:** Keep Chicory 1.7.5 for API 28+; no wasmtime NDK/JNI switch in M0.
+  Re-evaluate only after arm64 real-device benchmarks; emulator measurements are noisy and some packages
+  exceed proposed per-call budgets on API 34/36 (per-package data is in the internal Multica record).
 - **D8 (signing)**: Release APK remains unsigned and `AUTO_INSTALL_ENABLED=false` until keystore custody
   and signing pipeline are decided; the release artifact in M0 is for size measurement only.
 - **D10 (CI plugin fixtures)**: CI skips real-package spike tests. If CI must run the real-package
   spike, an access-controlled private artifact injection mechanism must be designed without committing
   `.tupkg` to the public repo.
-- Real arm64 device evidence is missing (no device attached); API 28 emulator is the nearest available
-  API to 26 and passes all invariants, while API 26 fails as documented in
-  `docs/spikes/0001-chicory-art.md`.
+- Real arm64 device evidence is missing (no device attached); the API 28 emulator is the minimum
+  supported API and passes all invariants, as documented in `docs/spikes/0001-chicory-art.md`.

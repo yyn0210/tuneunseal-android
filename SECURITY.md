@@ -7,7 +7,7 @@
 
 - Android 发布签名：M0 不配置、不提交任何 keystore/私钥；release 构建产物为 **unsigned APK**（`app-release-unsigned.apk`），仅用于本地体积测量，不具备分发资格。正式签名方案（keystore 托管、CI Secrets、Play App Signing）待 D8 决策后在 M6/M7 落地。
 - 自动更新：Android M0 不内置更新地址（`DEFAULT_UPDATE_URL=""`），`AUTO_CHECK_UPDATES_DEFAULT=false`，`AUTO_INSTALL_ENABLED=false`；M6 实现更新清单 Ed25519 验签、SHA-256 校验与安装前校验后，须重新审阅第 2–3 节中 Windows/macOS 签名机制，替换为 Android APK Signature Scheme / 内置证书摘要校验。
-- 插件运行时：M0 验证 Chicory 1.7.5 在 Android API 28/34/36 上可运行本地注入的真实 `.tupkg`（不随仓库分发）；**API 26/27 因 Chicory 依赖 `java.lang.invoke.VarHandle` 而失败**（通用结论见 `docs/spikes/0001-chicory-art.md`，逐包测试数据见 Multica 内部记录/附件）。是否将 minSdk 提高到 28 或引入 wasmtime 备选仍待决策 D2/D3，在解决前不得宣称 API 26/27 支持插件运行时。
+- 插件运行时与设备范围：项目基线为 `minSdk 28`（Android 9+）、`targetSdk/compileSdk 36`，支持 arm64-v8a 真机与 x86_64 模拟器。M0 验证 Chicory 1.7.5 在 Android API 28/34/36 上可运行本地注入的真实 `.tupkg`（不随仓库分发）；**API 26/27（Android 8.0/8.1）不在支持范围**：Chicory 1.7.5 依赖 API 28 才引入的 `java.lang.invoke.VarHandle`，无法在 26/27 运行插件，因此整体最低要求为 API 28（D2/D3 已决策；通用结论见 `docs/spikes/0001-chicory-art.md`，逐包测试数据见 Multica 内部记录/附件）。
 - 插件包 `.tupkg` 无发布者数字签名，`author` 可伪造；真实插件只从可信来源安装，`.tupkg` 被 `.gitignore` 排除且 `tools/sensitive_scan.py` 在 CI 失败关闭扫描（含 Markdown 与可选私有 denylist）。
 - TODO(Android): 补充 Android 特有攻击面（导出组件、PendingIntent、WebView 禁用、深链、SAF URI 权限、通知与前台服务、Play 完整性/签名校验）与漏洞报告渠道（`https://github.com/yyn0210/tuneunseal-android/security/advisories/new`）。
 - TODO(Android): 由安全负责人/法律顾问复核 Android 版安全说明并更新版本号与日期。
