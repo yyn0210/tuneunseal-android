@@ -37,8 +37,9 @@ repository today.
   Vorbis/Opus, WAV ID3/INFO) with `MediaMetadataRetriever` fallback and GBK/UTF-8 repair;
   same-directory `.lrc` priority; `cacheDir/covers/` cover cache; temp → verify → replace/rename tag
   writeback with rollback and sidecar `.lrc` sync (preserves unmanaged ID3v2 frames and existing
-  covers; AAC/AIFF/AIF/ALAC rejected); extension-only encrypted container skip; M3U/M3U8
-  import/export with `content://` URI lines (D-M3U); 75 JVM unit tests in `core:library` (191 total
+  covers, re-encoding ID3v2.4 text frames to v2.3; AAC/AIFF/AIF/ALAC rejected); extension-only
+  encrypted container skip; M3U/M3U8 import/export with `content://` URI lines (D-M3U); 82 JVM unit
+  tests in `core:library` (198 total
   across all modules); differences and desktop-test parity in
   [`docs/parity-differences.md`](docs/parity-differences.md)
 - Release builds are **unsigned** in M0 (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
@@ -89,7 +90,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; core:model 35, core:store 66, core:library 75)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; core:model 35, core:store 66, core:library 82)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors in M0)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host

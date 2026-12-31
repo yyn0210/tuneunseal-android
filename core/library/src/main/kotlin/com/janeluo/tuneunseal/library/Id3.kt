@@ -119,6 +119,23 @@ internal object Id3 {
 
     private val MANAGED_FRAME_IDS = setOf("TIT2", "TPE1", "TALB", "USLT", "APIC")
 
+    /**
+     * ID3v2.4-only frame IDs with a direct ID3v2.3 equivalent. Other
+     * ID3v2.4-only frames (see [V24_DROPPED_FRAMES]) have no lossless v2.3
+     * representation and are dropped when rewriting to v2.3.
+     */
+    private val V24_TO_V23 = mapOf(
+        "TDRC" to "TYER",
+        "TDOR" to "TORY",
+        "TIPL" to "IPLS",
+        "TMCL" to "IPLS",
+    )
+
+    private val V24_DROPPED_FRAMES = setOf(
+        "TDEN", "TDRL", "TDTG", "TMOO", "TSST", "TPRO", "TSOA", "TSOP", "TSOT",
+        "EQU2", "RVA2", "ASPI", "SEEK", "SIGN",
+    )
+
     private val V22_TO_V23 = mapOf(
         "TT2" to "TIT2", "TP1" to "TPE1", "TAL" to "TALB", "ULT" to "USLT", "PIC" to "APIC",
         "TCO" to "TCON", "TRK" to "TRCK", "TP2" to "TPE2", "COM" to "COMM", "TXX" to "TXXX",
@@ -187,7 +204,12 @@ internal object Id3 {
                 val id = body.ascii(pos, 4)
                 if (!isFrameId(id)) break
                 val frameSize = if (version == 4) body.syncsafe(pos + 4) else body.s32be(pos + 4)
-                if (frameSize <= 0) break
+                if (frameSize <= 0) {
+                    // Malformed/empty frame: skip its header instead of
+                    // abandoning the remaining frames.
+                    pos += 10
+                    continue
+                }
                 val formatFlags = body.u8(pos + 9)
                 var payloadStart = pos + 10
                 val payloadEndLong = payloadStart.toLong() + frameSize.toLong()
@@ -205,16 +227,146 @@ internal object Id3 {
                     unsync = formatFlags and 0x02 != 0
                 }
                 if (payloadStart > payloadEnd) continue
-                if (id in MANAGED_FRAME_IDS) continue
+                val targetId = if (version == 4) V24_TO_V23[id] ?: id else id
+                if (version == 4 && id in V24_DROPPED_FRAMES) continue
+                if (targetId in MANAGED_FRAME_IDS) continue
                 val payload = if (unsync) {
                     deUnsync(body, payloadStart, payloadEnd)
                 } else {
                     body.copyOfRange(payloadStart, payloadEnd)
                 }
-                out.add(serializeV23Frame(id, payload))
+                val converted = if (version == 4) convertV24Payload(id, targetId, payload) else payload
+                if (converted != null) out.add(serializeV23Frame(targetId, converted))
             }
         }
         return out
+    }
+
+
+    /**
+     * Convert an ID3v2.4 frame payload to a legal ID3v2.3 payload. ID3v2.3
+     * text frames only allow ISO-8859-1 (0) and UTF-16-with-BOM (1), so v2.4
+     * UTF-16BE/UTF-8 text frames are decoded and rewritten as UTF-16 with
+     * BOM. Returns null when the frame should be dropped.
+     */
+    private fun convertV24Payload(originalId: String, targetId: String, payload: ByteArray): ByteArray? {
+        if (payload.isEmpty()) return payload
+        val encoding = payload.u8(0)
+        if (encoding !in 0..3) return payload
+        when (targetId) {
+            "TXXX" -> {
+                if (encoding <= 1) return payload
+                val parts = splitEncodedStrings(payload, 1, payload.size, encoding)
+                return joinUtf16(parts, byteArrayOf(1))
+            }
+            "WXXX" -> {
+                if (encoding <= 1) return payload
+                if (payload.size < 2) return payload
+                val descEnd = findTerminator(payload, 1, payload.size, encoding)
+                val desc = decodeEncodedText(payload, 1, descEnd, encoding) ?: return payload
+                val url = payload.copyOfRange(minOf(descEnd + terminatorWidth(encoding), payload.size), payload.size)
+                val out = ByteArrayOutputStream()
+                out.write(1)
+                out.write(encodeUtf16WithBom(desc))
+                out.write(0)
+                out.write(0)
+                out.write(url)
+                return out.toByteArray()
+            }
+            "COMM" -> {
+                if (encoding <= 1) return payload
+                if (payload.size < 4) return payload
+                val parts = splitEncodedStrings(payload, 4, payload.size, encoding)
+                val desc = parts.firstOrNull() ?: ""
+                val text = if (parts.size >= 2) parts[1] else ""
+                val out = ByteArrayOutputStream()
+                out.write(1)
+                out.write(payload, 1, 3) // language
+                out.write(encodeUtf16WithBom(desc))
+                out.write(0)
+                out.write(0)
+                out.write(encodeUtf16WithBom(text))
+                return out.toByteArray()
+            }
+            "IPLS" -> {
+                if (encoding <= 1) return payload
+                val parts = splitEncodedStrings(payload, 1, payload.size, encoding)
+                return joinUtf16(parts, byteArrayOf(1))
+            }
+            "TYER", "TORY" -> {
+                val raw = decodeEncodedText(payload, 1, payload.size, encoding)?.trimEnd('\u0000') ?: return null
+                val year = Regex("^\\d{4}").find(raw)?.value ?: raw
+                return byteArrayOf(1) + encodeUtf16WithBom(year)
+            }
+        }
+        if (targetId.startsWith("T")) {
+            if (encoding <= 1) return payload
+            val text = decodeEncodedText(payload, 1, payload.size, encoding)?.trimEnd('\u0000') ?: return null
+            return byteArrayOf(1) + encodeUtf16WithBom(text)
+        }
+        // Non-text frames (APIC, POPM, UFID, PRIV, GEOB, ...) do not use
+        // the text encoding byte; their payload is already valid in v2.3.
+        return payload
+    }
+
+    private fun terminatorWidth(encoding: Int): Int = if (encoding == 1 || encoding == 2) 2 else 1
+
+    private fun findTerminator(data: ByteArray, start: Int, end: Int, encoding: Int): Int {
+        var pos = start
+        if (encoding == 1 || encoding == 2) {
+            while (pos + 1 < end) {
+                if (data.u8(pos) == 0 && data.u8(pos + 1) == 0) return pos
+                pos += 2
+            }
+            return end
+        }
+        while (pos < end) {
+            if (data.u8(pos) == 0) return pos
+            pos += 1
+        }
+        return end
+    }
+
+    private fun splitEncodedStrings(payload: ByteArray, start: Int, end: Int, encoding: Int): List<String> {
+        val parts = ArrayList<String>()
+        val wide = encoding == 1 || encoding == 2
+        var pos = start
+        var segStart = start
+        while (pos < end) {
+            if (wide) {
+                if (pos + 1 >= end) break
+                if (payload.u8(pos) == 0 && payload.u8(pos + 1) == 0) {
+                    parts.add(decodeEncodedText(payload, segStart, pos, encoding) ?: "")
+                    pos += 2
+                    segStart = pos
+                } else {
+                    pos += 2
+                }
+            } else {
+                if (payload.u8(pos) == 0) {
+                    parts.add(decodeEncodedText(payload, segStart, pos, encoding) ?: "")
+                    pos += 1
+                    segStart = pos
+                } else {
+                    pos += 1
+                }
+            }
+        }
+        parts.add(decodeEncodedText(payload, segStart, end, encoding) ?: "")
+        return parts
+    }
+
+    private fun joinUtf16(parts: List<String>, prefix: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(prefix)
+        for ((index, part) in parts.withIndex()) {
+            if (index > 0) {
+                out.write(0)
+                out.write(0)
+            }
+            out.write(encodeUtf16WithBom(part))
+        }
+        return out.toByteArray()
     }
 
     private fun serializeV23Frame(id: String, payload: ByteArray): ByteArray {

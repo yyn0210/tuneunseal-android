@@ -5,6 +5,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -635,5 +636,311 @@ class TagWriterTest {
             TagWriter.apply(stream(comment, badSetup), "ogg", TrackTagEdit("New"))
         }.exceptionOrNull()
         assertTrue(badSetupErr is TagWriteException)
+    }
+
+    // -----------------------------------------------------------------------
+    // Re-review blockers: MP4 extended boxes and ID3v2.4 -> v2.3 encoding
+    // -----------------------------------------------------------------------
+
+    private fun box(type: String, payload: ByteArray): ByteArray {
+        val out = ByteArray(8 + payload.size)
+        val size = out.size
+        out[0] = ((size ushr 24) and 0xFF).toByte()
+        out[1] = ((size ushr 16) and 0xFF).toByte()
+        out[2] = ((size ushr 8) and 0xFF).toByte()
+        out[3] = (size and 0xFF).toByte()
+        System.arraycopy(type.toByteArray(Charsets.ISO_8859_1), 0, out, 4, 4)
+        System.arraycopy(payload, 0, out, 8, payload.size)
+        return out
+    }
+
+    private fun box64(type: String, largeSize: Long, payload: ByteArray = ByteArray(0)): ByteArray {
+        val out = ByteArray(16 + payload.size)
+        out[0] = 0
+        out[1] = 0
+        out[2] = 0
+        out[3] = 1
+        System.arraycopy(type.toByteArray(Charsets.ISO_8859_1), 0, out, 4, 4)
+        for (i in 0 until 8) out[8 + i] = ((largeSize ushr (56 - i * 8)) and 0xFF).toByte()
+        System.arraycopy(payload, 0, out, 16, payload.size)
+        return out
+    }
+
+    private fun be32(size: Int): ByteArray = byteArrayOf(
+        ((size ushr 24) and 0xFF).toByte(),
+        ((size ushr 16) and 0xFF).toByte(),
+        ((size ushr 8) and 0xFF).toByte(),
+        (size and 0xFF).toByte(),
+    )
+
+    private fun id3RawFrame(id: String, payload: ByteArray, version: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        out.write(id.toByteArray(Charsets.ISO_8859_1))
+        if (version == 4) {
+            val size = payload.size
+            out.write((size ushr 21) and 0x7F)
+            out.write((size ushr 14) and 0x7F)
+            out.write((size ushr 7) and 0x7F)
+            out.write(size and 0x7F)
+        } else {
+            out.write(be32(payload.size))
+        }
+        out.write(0)
+        out.write(0)
+        out.write(payload)
+        return out.toByteArray()
+    }
+
+    private fun parseId3v23Frames(bytes: ByteArray): Map<String, List<ByteArray>> {
+        assertEquals("ID3", String(bytes, 0, 3, Charsets.ISO_8859_1))
+        assertEquals(3, bytes[3].toInt())
+        val size = ((bytes[6].toInt() and 0x7F) shl 21) or
+            ((bytes[7].toInt() and 0x7F) shl 14) or
+            ((bytes[8].toInt() and 0x7F) shl 7) or
+            (bytes[9].toInt() and 0x7F)
+        val map = LinkedHashMap<String, MutableList<ByteArray>>()
+        var pos = 10
+        val end = minOf(bytes.size, 10 + size)
+        while (pos + 10 <= end) {
+            val id = String(bytes, pos, 4, Charsets.ISO_8859_1)
+            val frameSize = ((bytes[pos + 4].toInt() and 0xFF) shl 24) or
+                ((bytes[pos + 5].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 6].toInt() and 0xFF) shl 8) or
+                (bytes[pos + 7].toInt() and 0xFF)
+            if (frameSize <= 0 || pos + 10 + frameSize > end) break
+            val payload = bytes.copyOfRange(pos + 10, pos + 10 + frameSize)
+            map.getOrPut(id) { ArrayList() }.add(payload)
+            pos += 10 + frameSize
+        }
+        return map
+    }
+
+    private fun decodeV23Utf16Bom(payload: ByteArray): String {
+        assertEquals(1, payload[0].toInt())
+        assertTrue(payload.size >= 3)
+        val b0 = payload[1].toInt() and 0xFF
+        val b1 = payload[2].toInt() and 0xFF
+        return when {
+            b0 == 0xFF && b1 == 0xFE ->
+                String(payload, 3, payload.size - 3, Charsets.UTF_16LE)
+            b0 == 0xFE && b1 == 0xFF ->
+                String(payload, 3, payload.size - 3, Charsets.UTF_16BE)
+            else -> throw AssertionError("missing UTF-16 BOM")
+        }
+    }
+
+    private fun splitV23Utf16List(payload: ByteArray): List<String> {
+        assertEquals(1, payload[0].toInt())
+        var pos = 1
+        val parts = ArrayList<String>()
+        var segStart = 1
+        while (pos + 1 < payload.size) {
+            if (payload[pos].toInt() == 0 && payload[pos + 1].toInt() == 0) {
+                parts.add(decodeV23Utf16Slice(payload, segStart, pos))
+                pos += 2
+                segStart = pos
+            } else {
+                pos += 2
+            }
+        }
+        parts.add(decodeV23Utf16Slice(payload, segStart, payload.size))
+        return parts
+    }
+
+    private fun decodeV23Utf16Slice(payload: ByteArray, start: Int, end: Int): String {
+        if (end - start < 2) return ""
+        val b0 = payload[start].toInt() and 0xFF
+        val b1 = payload[start + 1].toInt() and 0xFF
+        return when {
+            b0 == 0xFF && b1 == 0xFE -> String(payload, start + 2, end - start - 2, Charsets.UTF_16LE)
+            b0 == 0xFE && b1 == 0xFF -> String(payload, start + 2, end - start - 2, Charsets.UTF_16BE)
+            else -> throw AssertionError("missing UTF-16 BOM in list item")
+        }
+    }
+
+    @Test
+    fun `mp4_extended_64bit_overflow_and_truncated_boxes_are_bounds_safe`() {
+        val huge = box64("moov", 0x7FFFFFFFFFFFFFFFL)
+        assertTrue(TagReader.mp4Boxes(huge, 0, huge.size).isEmpty())
+        assertNull(runCatching { TagReader.read(huge, "m4a") }.exceptionOrNull())
+        assertNull(TagReader.read(huge, "m4a"))
+        val hugeErr = runCatching { TagWriter.apply(huge, "m4a", TrackTagEdit("x")) }.exceptionOrNull()
+        assertTrue(hugeErr is TagWriteException)
+
+        // Valid ftyp followed by a 64-bit moov with overflowing largesize.
+        val ftyp = box("ftyp", "M4A ".toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0, 0, 0, 0))
+        val withFtyp = ftyp + huge
+        assertEquals(1, TagReader.mp4Boxes(withFtyp, 0, withFtyp.size).size)
+        assertNull(TagReader.read(withFtyp, "m4a"))
+        val withFtypErr = runCatching { TagWriter.apply(withFtyp, "m4a", TrackTagEdit("x")) }.exceptionOrNull()
+        assertTrue(withFtypErr is TagWriteException)
+
+        // Truncated 64-bit box header (declares size=1 but has < 16 header bytes).
+        val truncated64 = byteArrayOf(0, 0, 0, 1, 'm'.code.toByte(), 'o'.code.toByte(), 'o'.code.toByte(), 'v'.code.toByte(), 0, 0, 0, 0)
+        assertTrue(TagReader.mp4Boxes(truncated64, 0, truncated64.size).isEmpty())
+        assertNull(runCatching { TagReader.read(truncated64, "m4a") }.exceptionOrNull())
+        val truncErr = runCatching { TagWriter.apply(truncated64, "m4a", TrackTagEdit("x")) }.exceptionOrNull()
+        assertTrue(truncErr is TagWriteException)
+        assertFalse(truncErr is IllegalArgumentException)
+
+        // 32-bit size 0xFFFFFFFF must be rejected instead of overflowing.
+        val size32max = byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()) + "moov".toByteArray(Charsets.ISO_8859_1)
+        val ftypAndMax = ftyp + size32max
+        assertEquals(1, TagReader.mp4Boxes(ftypAndMax, 0, ftypAndMax.size).size)
+        assertNull(runCatching { TagReader.read(ftypAndMax, "m4a") }.exceptionOrNull())
+        val maxErr = runCatching { TagWriter.apply(ftypAndMax, "m4a", TrackTagEdit("x")) }.exceptionOrNull()
+        assertTrue(maxErr is TagWriteException)
+
+        // A valid file with a trailing truncated 64-bit header must still be
+        // editable without reading past the buffer in applyMp4's scan loop.
+        val valid = AudioFixtures.mp4(title = "Old", artist = "Old Artist")
+        val trailing = valid + byteArrayOf(0, 0, 0, 1, 'f'.code.toByte(), 'r'.code.toByte(), 'e'.code.toByte(), 'e'.code.toByte(), 0, 0)
+        assertNull(runCatching { TagReader.read(trailing, "m4a") }.exceptionOrNull())
+        val written = TagWriter.apply(trailing, "m4a", TrackTagEdit("New"))
+        assertEquals("New", TagReader.read(written, "m4a")!!.title)
+    }
+
+    @Test
+    fun `id3v24_text_frames_are_reencoded_to_legal_v23_encodings`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("music")
+        val utf8 = Charsets.UTF_8
+        val iso = Charsets.ISO_8859_1
+        val frames = listOf(
+            AudioFixtures.id3TextFrame("TIT2", 1, AudioFixtures.id3Utf16Text("Old"), 4),
+            AudioFixtures.id3TextFrame("TPE1", 1, AudioFixtures.id3Utf16Text("Old Artist"), 4),
+            AudioFixtures.id3TextFrame("TCON", 3, "摇滚".toByteArray(utf8), 4),
+            AudioFixtures.id3TextFrame("TPE2", 2, "专辑艺人 中文".toByteArray(Charsets.UTF_16BE), 4),
+            AudioFixtures.id3TextFrame("TDRC", 3, "2024-05-01".toByteArray(utf8), 4),
+            AudioFixtures.id3TextFrame("TIPL", 3, "producer\u0000张三".toByteArray(utf8), 4),
+            id3RawFrame("TXXX", byteArrayOf(3) + "说明".toByteArray(utf8) + byteArrayOf(0) + "值😀".toByteArray(utf8), 4),
+            id3RawFrame("COMM", byteArrayOf(3) + "eng".toByteArray(iso) + byteArrayOf(0) + "评论".toByteArray(utf8), 4),
+            AudioFixtures.id3TextFrame("TMOO", 3, "mood".toByteArray(utf8), 4),
+        )
+        val original = AudioFixtures.mp3(frameCount = 20, id3 = AudioFixtures.id3v2(frames, 4))
+        val uri = io.addFile(root, "song24.mp3", original)
+        val eng = engine(io)
+
+        val result = eng.editTags(uri, TrackTagEdit(title = "New", artist = "New Artist"))
+        val bytes = io.bytesOf(result.path)!!
+        val parsedFrames = parseId3v23Frames(bytes)
+
+        assertEquals("New", TagReader.read(bytes, "mp3")!!.title)
+        assertEquals("New Artist", TagReader.read(bytes, "mp3")!!.artist)
+
+        val tcon = parsedFrames["TCON"]!!.single()
+        assertEquals("摇滚", decodeV23Utf16Bom(tcon))
+        val tpe2 = parsedFrames["TPE2"]!!.single()
+        assertEquals("专辑艺人 中文", decodeV23Utf16Bom(tpe2))
+
+        // TDRC -> TYER (year only), TIPL -> IPLS, v2.4-only TMOO dropped.
+        assertFalse(parsedFrames.containsKey("TDRC"))
+        assertEquals("2024", decodeV23Utf16Bom(parsedFrames["TYER"]!!.single()))
+        assertEquals(listOf("producer", "张三"), splitV23Utf16List(parsedFrames["IPLS"]!!.single()))
+        assertFalse(parsedFrames.containsKey("TMOO"))
+
+        val txxx = parsedFrames["TXXX"]!!.single()
+        assertEquals(listOf("说明", "值😀"), splitV23Utf16List(txxx))
+        val comm = parsedFrames["COMM"]!!.single()
+        assertEquals(1, comm[0].toInt())
+        assertEquals("eng", String(comm, 1, 3, iso))
+        assertEquals("", decodeV23Utf16Slice(comm, 4, 6))
+        assertEquals("评论", decodeV23Utf16Slice(comm, 8, comm.size))
+        assertEquals(AudioFixtures.mp3DurationMs(20), TagReader.read(bytes, "mp3")!!.durationMs)
+    }
+
+    @Test
+    fun `wav_rewrite_reencodes_id3v24_utf8_frames_to_v23`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("music")
+        val frames = listOf(
+            AudioFixtures.id3TextFrame("TIT2", 1, AudioFixtures.id3Utf16Text("Old"), 4),
+            AudioFixtures.id3TextFrame("TCON", 3, "爵士".toByteArray(Charsets.UTF_8), 4),
+            AudioFixtures.id3TextFrame("TPE2", 2, "WAV 艺人".toByteArray(Charsets.UTF_16BE), 4),
+        )
+        val original = AudioFixtures.wav(
+            seconds = 0.25f,
+            sampleRate = 8000,
+            id3 = AudioFixtures.id3v2(frames, 4),
+        )
+        val uri = io.addFile(root, "song.wav", original)
+        val eng = engine(io)
+
+        val result = eng.editTags(uri, TrackTagEdit(title = "New WAV"))
+        val bytes = io.bytesOf(result.path)!!
+        // Extract the embedded id3 chunk payload and inspect v2.3 frames.
+        var pos = 12
+        var id3Chunk: ByteArray? = null
+        while (pos + 8 <= bytes.size) {
+            val id = String(bytes, pos, 4, Charsets.ISO_8859_1)
+            val size = (bytes[pos + 4].toInt() and 0xFF) or
+                ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
+                ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 7].toInt() and 0xFF) shl 24)
+            val dataEnd = pos + 8 + size
+            if (dataEnd > bytes.size) break
+            if (id == "id3 " || id == "ID3 ") id3Chunk = bytes.copyOfRange(pos + 8, dataEnd)
+            val next = dataEnd + (size and 1)
+            if (next <= pos) break
+            pos = next
+        }
+        assertNotNull(id3Chunk)
+        val parsed = parseId3v23Frames(id3Chunk!!)
+        assertEquals("爵士", decodeV23Utf16Bom(parsed["TCON"]!!.single()))
+        assertEquals("WAV 艺人", decodeV23Utf16Bom(parsed["TPE2"]!!.single()))
+        assertEquals("New WAV", TagReader.read(bytes, "wav")!!.title)
+    }
+
+    @Test
+    fun `ogg_vorbis_multipage_comment_over_255_lacing_segments`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("music")
+        val original = AudioFixtures.oggVorbis(title = "Old", granule = 88200L, serial = 0x5151L)
+        val uri = io.addFile(root, "huge.ogg", original)
+        val eng = engine(io)
+        val lyrics = "c".repeat(70_000)
+        val result = eng.editTags(uri, TrackTagEdit(title = "Big", lyrics = lyrics))
+        val bytes = io.bytesOf(result.path)!!
+
+        val pages = TagReader.oggPages(bytes)
+        assertTrue(pages.size >= 4)
+        // Page 0: BOS set; page 1 is the first 255-segment chunk of the
+        // comment packet; page 2 continues it (bit 0 set) and ends with the
+        // setup packet; last page keeps EOS.
+        assertTrue(pages[0].headerType and 0x02 != 0)
+        assertEquals(0, pages[0].headerType and 0x01)
+        assertEquals(255, pages[1].segments.size)
+        assertEquals(255, pages[1].segments.last())
+        assertEquals(0, pages[1].headerType and 0x01)
+        assertEquals(0x01, pages[2].headerType and 0x01)
+        assertEquals(0, pages[2].headerType and 0x02)
+        assertEquals(0L, pages[2].granule)
+        assertTrue(pages[2].segments.isNotEmpty() && pages[2].segments.size < 255)
+        assertTrue(pages.last().headerType and 0x04 != 0)
+        for (i in 1 until pages.size) {
+            val continuedFlag = pages[i].headerType and 0x01 != 0
+            val previousEndedOpen = pages[i - 1].segments.lastOrNull() == 255
+            assertEquals("page $i continued flag", previousEndedOpen, continuedFlag)
+        }
+        val parsed = TagReader.read(bytes, "ogg")!!
+        assertEquals("Big", parsed.title)
+        assertEquals(lyrics, parsed.lyrics)
+        assertEquals(2000L, parsed.durationMs)
+    }
+
+    @Test
+    fun `ogg_rejects_audio_packet_sharing_a_header_page`() {
+        val serial = 0x3131L
+        val id = AudioFixtures.vorbisIdPacket()
+        val comment = AudioFixtures.vorbisCommentPacket(listOf("TITLE=Old"))
+        val setup = AudioFixtures.vorbisSetupPacket()
+        val audio = ByteArray(24) { it.toByte() }
+        val mixed = java.io.ByteArrayOutputStream().apply {
+            write(AudioFixtures.oggPage(id, serial, 0, 0, 0x02))
+            write(AudioFixtures.oggPagePackets(listOf(comment, setup, audio), serial, 1, 0, 0))
+        }.toByteArray()
+        val err = runCatching { TagWriter.apply(mixed, "ogg", TrackTagEdit("New")) }.exceptionOrNull()
+        assertTrue(err is TagWriteException)
+        assertTrue(err!!.message!!.contains("同页"))
     }
 }

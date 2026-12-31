@@ -652,10 +652,11 @@ object AudioFixtures {
     ): ByteArray {
         val out = ByteArrayOutputStream()
         var seq = 0L
-        out.write(oggPage(idPacket, serial, seq++, granule = 0L, headerType = 0))
+        // BOS on the first page, EOS on the final audio page.
+        out.write(oggPage(idPacket, serial, seq++, granule = 0L, headerType = 0x02))
         val headerPackets = if (setupPacket != null) listOf(commentPacket, setupPacket) else listOf(commentPacket)
         out.write(oggPagePackets(headerPackets, serial, seq++, granule = 0L, headerType = 0))
-        out.write(oggPage(ByteArray(24) { (it * 3).toByte() }, serial, seq++, granule = audioGranule, headerType = 0))
+        out.write(oggPage(ByteArray(24) { (it * 3).toByte() }, serial, seq++, granule = audioGranule, headerType = 0x04))
         return out.toByteArray()
     }
 

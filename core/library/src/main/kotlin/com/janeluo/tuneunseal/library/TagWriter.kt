@@ -308,15 +308,15 @@ internal object TagWriter {
             val type = bytes.ascii(pos + 4, 4)
             var header = 8
             if (size == 1L) {
-                if (pos + 16 > end) break
+                if (pos.toLong() + 16L > end.toLong()) break
                 size = bytes.u64be(pos + 8)
                 header = 16
             } else if (size == 0L) {
-                size = (end - pos).toLong()
+                size = end.toLong() - pos.toLong()
             }
-            val boxEndLong = pos.toLong() + size
-            if (size < header || boxEndLong > end.toLong()) break
-            val boxEnd = boxEndLong.toInt()
+            val remaining = end.toLong() - pos.toLong()
+            if (size < header || remaining < 0 || size > remaining) break
+            val boxEnd = (pos.toLong() + size).toInt()
             out.add(RawBox(type, bytes.copyOfRange(pos, boxEnd)))
             pos = boxEnd
         }
@@ -448,14 +448,15 @@ internal object TagWriter {
             val type = bytes.ascii(pos + 4, 4)
             var header = 8
             if (size == 1L) {
+                if (pos.toLong() + 16L > bytes.size.toLong()) break
                 size = bytes.u64be(pos + 8)
                 header = 16
             } else if (size == 0L) {
-                size = (bytes.size - pos).toLong()
+                size = bytes.size.toLong() - pos.toLong()
             }
-            val boxEndLong = pos.toLong() + size
-            if (size < header || boxEndLong > bytes.size.toLong()) break
-            val boxEnd = boxEndLong.toInt()
+            val remaining = bytes.size.toLong() - pos.toLong()
+            if (size < header || remaining < 0 || size > remaining) break
+            val boxEnd = (pos.toLong() + size).toInt()
             if (type == "moov") {
                 moovStart = pos
                 moovEnd = boxEnd
@@ -518,15 +519,15 @@ internal object TagWriter {
             val type = bytes.ascii(pos + 4, 4)
             var header = 8
             if (size == 1L) {
-                if (pos + 16 > end) return
+                if (pos.toLong() + 16L > end.toLong()) return
                 size = bytes.u64be(pos + 8)
                 header = 16
             } else if (size == 0L) {
-                size = (end - pos).toLong()
+                size = end.toLong() - pos.toLong()
             }
-            val boxEndLong = pos.toLong() + size
-            if (size < header || boxEndLong > end.toLong()) return
-            val boxEnd = boxEndLong.toInt()
+            val remaining = end.toLong() - pos.toLong()
+            if (size < header || remaining < 0 || size > remaining) return
+            val boxEnd = (pos.toLong() + size).toInt()
             if (type in CONTAINER_BOXES) {
                 patchChunkOffsetsRange(bytes, pos + header, boxEnd, delta)
             } else if (type == "stco") {
@@ -634,7 +635,17 @@ internal object TagWriter {
                         }
                         requiredPackets = if (isVorbis) 3 else 2
                     }
-                    if (requiredPackets > 0 && packets.size >= requiredPackets) break@loop
+                    if (requiredPackets > 0 && packets.size >= requiredPackets) {
+                        var pageEnd = page.payloadStart
+                        for (seg in page.segments) pageEnd += seg
+                        if (p < pageEnd) {
+                            // Audio packets sharing a header page would be
+                            // dropped when headers are repaginated; reject
+                            // this non-conformant stream instead.
+                            throw TagWriteException("读取音频标签失败：Ogg 音频包与头信息同页")
+                        }
+                        break@loop
+                    }
                 }
             }
         }
@@ -689,9 +700,9 @@ internal object TagWriter {
         val audioStartPage = (packetEndPage[headerPackets - 1] + 1).coerceAtMost(pages.size)
         val out = ByteArrayOutputStream()
 
-        // Page 0: identification packet alone (granule 0).
+        // Page 0: identification packet alone, BOS flag set (granule 0).
         var seq = 0L
-        out.write(buildOggPage(newPackets[0], serial, seq, 0L, headerType = 0))
+        out.write(buildOggPage(newPackets[0], serial, seq, 0L, headerType = 0x02))
         seq += 1
 
         // Remaining header packets: Vorbis requires comment+setup on the

@@ -24,7 +24,10 @@ class LibraryManagerTest {
             return true
         }
 
+        val documentTakeCalls = ArrayList<String>()
+
         override fun persistDocumentPermission(documentUri: String): Boolean {
+            documentTakeCalls.add(documentUri)
             if (documentUri in refusedDocuments) return false
             documentGrants.add(documentUri)
             return true
@@ -149,6 +152,56 @@ class LibraryManagerTest {
             assertEquals(listOf(root), permissions.releasedTrees)
             assertTrue(permissions.persistedRoots().isEmpty())
             assertTrue(store.loadLibrary().roots.isEmpty())
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun `unsupported_and_encrypted_selections_are_not_persisted_or_read`() {
+        val io = FakeDocumentIo()
+        val root = io.makeRoot("files")
+        val encrypted = io.addFile(root, "secret.mflac", "not-real".toByteArray())
+        val text = io.addFile(root, "notes.txt", "hello".toByteArray())
+        val permissions = FakeUriPermissions()
+        val store = newStore()
+        val manager = manager(io, permissions, store)
+        try {
+            val report = manager.importFiles(listOf(encrypted, text)).get(5, TimeUnit.SECONDS)
+            assertEquals(2, report.skipped)
+            assertTrue(report.tracks.isEmpty())
+            assertTrue(report.errors.isEmpty())
+            assertTrue(permissions.persistedDocuments().isEmpty())
+            assertTrue(permissions.documentTakeCalls.isEmpty())
+            assertTrue(io.readCalls.isEmpty())
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun `single_file_import_under_tree_reuses_tree_grant_and_releases_redundant_doc_grant`() {
+        val io = FakeDocumentIo()
+        val root = io.makeTreeRoot("library")
+        val file = io.addFile(root, "song.mp3", AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("Song")))
+        val permissions = FakeUriPermissions().apply { documentGrants.add(file) }
+        val store = newStore()
+        val manager = manager(io, permissions, store)
+        try {
+            manager.addTree(root).get(5, TimeUnit.SECONDS)
+            assertTrue(permissions.persistedDocuments().contains(file))
+
+            val report = manager.importFiles(listOf(file)).get(5, TimeUnit.SECONDS)
+            assertEquals(1, report.tracks.size)
+            assertEquals(0, report.skipped)
+            assertTrue(permissions.persistedDocuments().isEmpty())
+            assertTrue(file in permissions.releasedDocuments)
+            assertEquals(listOf(root), permissions.persistedRoots())
+
+            val trackId = store.loadLibrary().tracks.single().id
+            manager.removeFile(trackId).get(5, TimeUnit.SECONDS)
+            assertTrue(store.loadLibrary().tracks.isEmpty())
+            assertEquals(listOf(root), permissions.persistedRoots())
         } finally {
             manager.close()
         }

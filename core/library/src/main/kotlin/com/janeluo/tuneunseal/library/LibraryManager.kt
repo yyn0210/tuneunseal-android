@@ -5,6 +5,7 @@ import com.janeluo.tuneunseal.model.CoreError
 import com.janeluo.tuneunseal.model.LibraryData
 import com.janeluo.tuneunseal.model.Playlist
 import com.janeluo.tuneunseal.model.Track
+import com.janeluo.tuneunseal.model.isSupportedExtension
 import com.janeluo.tuneunseal.store.Store
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
@@ -103,20 +104,40 @@ class LibraryManager internal constructor(
      * readable error instead of being silently stored as unreadable.
      */
     fun importFiles(uris: List<String>): Future<ScanReport> = submit {
-        val permitted = ArrayList<String>()
-        val persistErrors = ArrayList<String>()
-        var persistSkipped = 0
-        for (uri in uris) {
-            if (permissions.persistDocumentPermission(uri)) {
-                permitted.add(uri)
-            } else {
-                persistSkipped += 1
-                persistErrors.add("无法持久化文件访问权限：$uri")
-            }
-        }
         store.jsonStore.locked {
             val library = store.loadLibrary()
             registerPersistedRoots(library)
+            val permitted = ArrayList<String>()
+            val persistErrors = ArrayList<String>()
+            var persistSkipped = 0
+            for (uri in uris) {
+                val name = try {
+                    docIo.displayName(docIo.canonicalUri(uri))
+                } catch (_: Exception) {
+                    uri.substringAfterLast('/')
+                }
+                val ext = extensionOf(name)
+                if (!isSupportedExtension(ext)) {
+                    // Unsupported/encrypted selections are skipped by
+                    // extension only: never read and never persist a grant.
+                    permitted.add(uri)
+                    continue
+                }
+                val canonical = docIo.canonicalUri(uri)
+                val underRoot = library.roots.any { LibraryEngine.isUnderRoot(canonical, it) }
+                if (underRoot) {
+                    // The persisted tree grant already covers this document.
+                    if (uri in permissions.persistedDocuments()) {
+                        permissions.releaseDocumentPermission(uri)
+                    }
+                    permitted.add(uri)
+                } else if (permissions.persistDocumentPermission(uri)) {
+                    permitted.add(uri)
+                } else {
+                    persistSkipped += 1
+                    persistErrors.add("无法持久化文件访问权限：$uri")
+                }
+            }
             val change = engine.addFiles(library, permitted)
             store.saveLibrary(change.library)
             val report = change.report
@@ -179,8 +200,11 @@ class LibraryManager internal constructor(
             updated
         }
         val path = removedPath
-        if (path != null && libraryAfter.roots.none { LibraryEngine.isUnderRoot(path, it) }) {
-            permissions.releaseDocumentPermission(path)
+        if (path != null) {
+            val outsideRoots = libraryAfter.roots.none { LibraryEngine.isUnderRoot(path, it) }
+            if (outsideRoots || path in permissions.persistedDocuments()) {
+                permissions.releaseDocumentPermission(path)
+            }
         }
         Unit
     }

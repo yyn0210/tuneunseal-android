@@ -393,15 +393,15 @@ object TagReader {
             val type = bytes.percentEncoded(pos + 4, 4)
             var header = 8
             if (size == 1L) {
-                if (pos + 16 > end) break
+                if (pos.toLong() + 16L > end.toLong()) break
                 size = bytes.u64be(pos + 8)
                 header = 16
             } else if (size == 0L) {
-                size = (end - pos).toLong()
+                size = end.toLong() - pos.toLong()
             }
-            val boxEndLong = pos.toLong() + size
-            if (size < header || boxEndLong > end.toLong()) break
-            val boxEnd = boxEndLong.toInt()
+            val remaining = end.toLong() - pos.toLong()
+            if (size < header || remaining < 0 || size > remaining) break
+            val boxEnd = (pos.toLong() + size).toInt()
             out.add(Mp4Box(type, pos, pos + header, boxEnd))
             pos = boxEnd
         }
