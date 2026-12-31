@@ -10,7 +10,7 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 
 | License | Components |
 | --- | ---: |
-| Apache-2.0 | 117 |
+| Apache-2.0 | 114 |
 
 ## Components
 
@@ -124,11 +124,8 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.9.0 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.9.0 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm` | 1.9.0 | Apache-2.0 |
-| `org.jetbrains.kotlinx:kotlinx-serialization-bom` | 1.7.3 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-serialization-bom` | 1.9.0 | Apache-2.0 |
-| `org.jetbrains.kotlinx:kotlinx-serialization-core` | 1.7.3 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-serialization-core` | 1.9.0 | Apache-2.0 |
-| `org.jetbrains.kotlinx:kotlinx-serialization-core-jvm` | 1.7.3 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-serialization-core-jvm` | 1.9.0 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-serialization-json` | 1.9.0 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-serialization-json-jvm` | 1.9.0 | Apache-2.0 |

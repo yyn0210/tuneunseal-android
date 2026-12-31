@@ -4,12 +4,14 @@ Android baseline for TuneUnseal: a local-first music player and tool that does *
 content, audio source, third-party protocol or decryption/export capability. Online search is provided
 only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host permissions.
 
-This repository is at **M0 — project baseline**: a multi-module Gradle skeleton, a single-Activity
-Compose shell, compliance baseline documents, CI, and a recorded Chicory/ART spike. No M1+ business
-feature is implemented yet. The full Android plan lives in the PRODUCT-122 alignment plan; this README
-describes only what exists in this repository today.
+This repository is at **M0 — project baseline plus M1-A persistent core**: a multi-module Gradle
+skeleton, a single-Activity Compose shell, compliance baseline documents, CI, a recorded Chicory/ART
+spike, and (M1-A) the domain models, JSON persistence kernel and playlist CRUD in `core/model` and
+`core/store`. Library scanning/SAF/M3U (M1-B), M1-C Compose pages, playback (M2+) and plugin runtime
+integration (M4+) are not implemented yet. The full Android plan lives in the PRODUCT-122 alignment
+plan; this README describes only what exists in this repository today.
 
-## Status and scope (M0)
+## Status and scope (M0 baseline + M1-A)
 
 - Application ID / package: `com.janeluo.tuneunseal`
 - Device range: `minSdk 28` (Android 9+), `targetSdk 36`, `compileSdk 36`; arm64-v8a physical devices
@@ -18,6 +20,12 @@ describes only what exists in this repository today.
 - Modules: 8 `core/*` + 11 `feature/*` + `app` (all wired, feature code intentionally empty)
 - Build logic: convention plugins in `build-logic/`, version catalog in `gradle/libs.versions.toml`
 - Plugin runtime: `core/plugin-host` implements ABI v2 on **Chicory 1.7.5** with full `WasiPreview1`
+- M1-A persistent core (`core/model`, `core/store`): desktop v0.6.1-compatible JSON schemas for
+  `settings.json`, `library.json`, `playlists.json`, `favorites.json`, `history.json`, `session.json`,
+  `lyric_offsets.json`, `plugin-config/<id>.json`, `plugin-permissions/<id>.json`; atomic/corrupt-safe
+  `JsonStore`; playlist/favorites/history pure logic and persisted CRUD; 101 JVM unit tests
+  (`core/model` 35, `core/store` 66); differences documented in
+  [`docs/parity-differences.md`](docs/parity-differences.md)
 - Release builds are **unsigned** in M0 (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and its
   regression tests
@@ -40,8 +48,8 @@ describes only what exists in this repository today.
 ```
 app/                         Application shell (single Activity, Compose theme, AppConfig)
 core/
-  model/                     Domain models and JSON schemas (M1+)
-  store/                     Local persistence (M1+)
+  model/                     M1-A domain models, settings/session/playlist rules, plugin schemas
+  store/                     M1-A JSON persistence kernel (JsonStore, Store, field-level codecs)
   library/                   Local library scanning/tagging (M1+)
   playback/                  Media3 playback engine (M2+)
   plugin-host/               Chicory 1.7.5 WASM plugin runtime + ABI v2 host (spike validated)
@@ -66,7 +74,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; plugin-host has 12 tests)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; plugin-host 12, core:model 35, core:store 66)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors in M0)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
@@ -88,6 +96,49 @@ M0 intentionally has no release signing configuration and no keystore. `:app:ass
 `app/build/outputs/apk/release/app-release-unsigned.apk` for local size measurement only; it is **not a
 distributable build**. `AppConfig.AUTO_INSTALL_ENABLED` is `false` until signing/key custody is settled
 (D8, M6/M7).
+
+## M1-A persistent core
+
+`core/model` holds pure Kotlin domain models and rules ported from desktop v0.6.1
+(`Track`, `QueueItem`, `LibraryData`, `Playlist`, `Settings`, `SessionState`, `PluginGrants`,
+`LyricOffsets`, enums and constants). `core/store` holds the persistence layer on top of the existing
+`kotlinx-serialization-json` 1.9.0 version-catalog dependency (tree API; no new third-party library and
+no serialization compiler plugin).
+
+- **Roots are injected, never read from environment variables.** `JsonStore(dataDir, cacheDir)` and
+  `Store(dataDir, cacheDir)` take Android app-private directories; `StoreRoots.appPrivate(filesDir,
+  cacheDir)` is the production helper. Data root: the JSON files above, `plugin-config/`,
+  `plugin-permissions/` and the fallback `downloads/` folder. Cache root: `covers/`, `remote/`,
+  `updates/` (plus cleanup of the legacy `decrypted/` folder). `ensureDirs()`, `clearCache()` (keeps
+  `covers/`) and `clearAllData()` (keeps `<dataDir>/downloads/`) match desktop file-count semantics.
+- **Atomic writes and corrupt recovery.** `JsonStore.write` serializes pretty JSON (2-space indent),
+  writes a unique `.<name>.tmp-<token>-<millis>-<seq>` file in the target directory, fsyncs it and
+  renames it over the target (`ATOMIC_MOVE` with `REPLACE_EXISTING`, falling back to
+  `REPLACE_EXISTING` where the filesystem rejects atomic moves); temp files are deleted on failure.
+  Reads and writes are serialized by a reentrant lock shared per data directory, including across
+  separate `JsonStore` instances. Unreadable files, invalid UTF-8, non-RFC-8259 JSON and schema
+  mismatches are moved aside to `<name>.corrupt`, then `.corrupt.2` … `.corrupt.9999`, and the caller's
+  desktop default is returned.
+- **Schemas.** Field names, order, defaults and strictness follow desktop serde: unknown fields are
+  ignored, missing defaulted fields fall back to desktop defaults, wrong types/unknown enums/negative
+  unsigned integers/out-of-range `u32`/`u64`/wrong-length `eq_gains_db` fail as corrupt. `Settings` is
+  sanitized on load and save (volume/EQ clamps, preset/URL/speed/online/download-dir/disabled-plugin
+  rules). `session.json` resets an out-of-range `current_index` to `null` and `position_ms` to 0 on
+  load; `lyric_offsets.json` clamps to ±10000 ms, drops zero and ignores non-integer entries.
+- **Playlist CRUD.** `PlaylistLogic` implements trimmed non-empty names up to 60 Unicode code points,
+  case-insensitive duplicate rejection, `pl-<max+1>` IDs, rename preserving ID/order/tracks/creation
+  time, duplicate-free add, remove-all matching track IDs, delete, unique imported names, favorites
+  toggle and 100-entry deduplicated history, with desktop-compatible Chinese error messages.
+  `Store.createPlaylist`/`renamePlaylist`/`addTrackToPlaylist`/`removeTrackFromPlaylist`/
+  `deletePlaylist`/`toggleFavorite`/`recordHistory` perform the read-modify-write under the shared
+  lock.
+- **Plugin schemas (M1-A scope).** `plugin-config/<id>.json` (JSON object, ≤512 KiB pretty UTF-8) and
+  `plugin-permissions/<id>.json` (`PluginGrants`/`FileGrant`, modes `allow`/`ask`/`deny`) are defined
+  and validated for plugin IDs, file-grant shape and directory syntax. Manifest-aware merging, host
+  allow-lists, directory existence/canonicalization, secrets vault and audit log belong to M4.
+- **Out of scope in M1-A:** SAF access, scanning, metadata/tag write-back, cover cache, M3U, Compose
+  screens and plugin runtime wiring. Desktop-vs-Android differences and the desktop test parity table
+  are in [`docs/parity-differences.md`](docs/parity-differences.md).
 
 ## Plugin runtime and local `.tupkg` spike
 

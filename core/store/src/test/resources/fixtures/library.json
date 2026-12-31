@@ -1,0 +1,29 @@
+{
+  "roots": [
+    "/storage/emulated/0/Music"
+  ],
+  "tracks": [
+    {
+      "id": "track-1",
+      "path": "/storage/emulated/0/Music/hello.mp3",
+      "title": "Hello World",
+      "artist": "Example Artist",
+      "album": "Example Album",
+      "duration_ms": 123456,
+      "format": "mp3",
+      "cover_path": "/storage/emulated/0/Music/cover.jpg",
+      "lyrics": "[00:01.00]Hello",
+      "added_at_ms": 1700000000000,
+      "unknown_track_field": true
+    },
+    {
+      "id": "track-2",
+      "path": "/storage/emulated/0/Music/minimal.flac",
+      "title": "Minimal",
+      "duration_ms": 0,
+      "cover_path": null,
+      "lyrics": null
+    }
+  ],
+  "unknown_top_field": "ignored"
+}

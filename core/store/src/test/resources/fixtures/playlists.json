@@ -1,0 +1,13 @@
+[
+  {
+    "id": "pl-1",
+    "name": "Favorites",
+    "track_ids": ["track-1", "track-2"],
+    "created_at_ms": 1700000000001,
+    "future": 1
+  },
+  {
+    "id": "pl-2",
+    "name": "Minimal"
+  }
+]

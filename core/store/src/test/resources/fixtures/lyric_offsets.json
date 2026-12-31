@@ -1,0 +1,8 @@
+{
+  "track-1": 500,
+  "track-2": -32000,
+  "track-3": 0,
+  "bad": "oops",
+  "float": 1.5,
+  "clamped": 10000
+}
