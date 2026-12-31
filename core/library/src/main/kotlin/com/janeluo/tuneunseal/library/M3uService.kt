@@ -18,6 +18,8 @@ data class M3uImportOutcome(
     val skipped: Int,
     /** Number of newly scanned tracks merged into the library. */
     val newTrackCount: Int,
+    /** Skipped entries grouped by reason. */
+    val skippedReasons: Map<M3uSkipReason, Int> = emptyMap(),
 )
 
 /**
@@ -55,11 +57,24 @@ class M3uService(
         val trackIds = ArrayList<String>()
         val newTracks = ArrayList<Track>()
         var skipped = parsed.skipped
+        val reasons = parsed.skippedReasons.toMutableMap()
+        fun recordSkip(reason: M3uSkipReason) {
+            skipped += 1
+            reasons[reason] = (reasons[reason] ?: 0) + 1
+        }
 
         for (entry in parsed.entries) {
             val resolved = resolveEntry(entry.path, baseDirUri)
             if (resolved == null) {
-                skipped += 1
+                val path = entry.path.trim()
+                val reason = when (M3u.classifyPath(path)) {
+                    M3uPathKind.WINDOWS_ABSOLUTE ->
+                        if (path.startsWith("\\\\")) M3uSkipReason.UNC_PATH else M3uSkipReason.WINDOWS_PATH
+                    M3uPathKind.POSIX_ABSOLUTE -> M3uSkipReason.POSIX_PATH
+                    M3uPathKind.REMOTE -> M3uSkipReason.REMOTE_LINK
+                    M3uPathKind.CONTENT_URI, M3uPathKind.RELATIVE -> M3uSkipReason.NOT_FOUND
+                }
+                recordSkip(reason)
                 continue
             }
             // A plain document URI in the M3U may point at a document already
@@ -85,13 +100,13 @@ class M3uService(
                 extensionOf(canonical.substringBefore('?'))
             }
             if (!isSupportedExtension(ext)) {
-                skipped += 1
+                recordSkip(M3uSkipReason.UNSUPPORTED_FORMAT)
                 continue
             }
             val track = try {
                 engine.scanFile(canonical)
             } catch (_: Exception) {
-                skipped += 1
+                recordSkip(M3uSkipReason.READ_FAILED)
                 continue
             }
             val trackId = track.id
@@ -103,6 +118,7 @@ class M3uService(
             trackIds = trackIds,
             newTracks = newTracks,
             skipped = skipped,
+            skippedReasons = reasons.toMap(),
         )
     }
 
@@ -189,6 +205,7 @@ class M3uService(
             playlists = playlists.toList(),
             skipped = prepared.skipped,
             newTrackCount = prepared.newTracks.size,
+            skippedReasons = prepared.skippedReasons,
         )
     }
 

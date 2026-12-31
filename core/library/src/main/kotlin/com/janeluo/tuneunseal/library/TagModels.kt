@@ -38,3 +38,26 @@ fun normalizeTagEdit(edit: TrackTagEdit): TrackTagEdit {
         lyrics = edit.lyrics,
     )
 }
+
+/** Tag write eligibility for a local track (UI maps each state to a reason). */
+enum class TrackEditability {
+    EDITABLE,
+    UNSUPPORTED_FORMAT,
+    ENCRYPTED_FORMAT,
+    READ_ONLY_GRANT,
+    NOT_IN_TREE,
+    MISSING,
+}
+
+/** Read-only track details for the tag editor and details dialog. */
+data class TrackInspection(
+    val trackId: String,
+    val fileName: String,
+    val format: String,
+    val durationMs: Long,
+    val sizeBytes: Long? = null,
+    val hasSidecarLrc: Boolean = false,
+    val editability: TrackEditability = TrackEditability.EDITABLE,
+    /** True when the track lives under a registered SAF tree root (vs single-file import). */
+    val inTree: Boolean = false,
+)

@@ -5,6 +5,7 @@ import com.janeluo.tuneunseal.model.CoreError
 import com.janeluo.tuneunseal.model.LibraryData
 import com.janeluo.tuneunseal.model.Playlist
 import com.janeluo.tuneunseal.model.Track
+import com.janeluo.tuneunseal.model.isEncryptedAudioExtension
 import com.janeluo.tuneunseal.model.isSupportedExtension
 import com.janeluo.tuneunseal.store.Store
 import java.util.concurrent.Callable
@@ -388,4 +389,82 @@ class LibraryManager internal constructor(
 
     /** Expose the track list helper for callers that need a cache of editable tracks. */
     fun libraryTracks(): List<Track> = store.loadLibrary().tracks
+
+    // -----------------------------------------------------------------------
+    // Track inspection / editability (UI read-only lookups, no mutation)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Cheap editability check for list badges/action sheets: format + whether
+     * the track sits under a registered tree root with persisted write access.
+     * Tags can only be written inside an authorized tree (M1-B atomic
+     * replacement needs the parent document).
+     */
+    fun editability(track: Track, roots: List<String> = store.loadLibrary().roots): TrackEditability {
+        val canonical = try {
+            docIo.canonicalUri(track.path)
+        } catch (_: Exception) {
+            track.path
+        }
+        val ext = track.format.ifBlank { pathExtension(canonical) }
+        if (isEncryptedAudioExtension(ext)) return TrackEditability.ENCRYPTED_FORMAT
+        if (!TagWriter.isWritableExtension(ext)) return TrackEditability.UNSUPPORTED_FORMAT
+        val root = roots.firstOrNull { LibraryEngine.isUnderRoot(canonical, it) }
+            ?: return TrackEditability.NOT_IN_TREE
+        if (!permissions.hasPersistedWrite(root)) return TrackEditability.READ_ONLY_GRANT
+        return TrackEditability.EDITABLE
+    }
+
+    /**
+     * Read-only track details for the tag editor and details dialog: display
+     * file name, format, duration, whether a same-name `.lrc` sidecar exists
+     * and the current editability. Never mutates the audio document.
+     */
+    fun inspectTrack(track: Track): TrackInspection {
+        val canonical = try {
+            docIo.canonicalUri(track.path)
+        } catch (_: Exception) {
+            track.path
+        }
+        val fileName = try {
+            docIo.displayName(canonical)
+        } catch (_: Exception) {
+            canonical.substringBefore('?').substringAfterLast('/').ifBlank { track.title }
+        }
+        val format = track.format.ifBlank { pathExtension(fileName) }
+        var hasLrc = false
+        val parent = try {
+            docIo.parentOf(canonical)
+        } catch (_: Exception) {
+            null
+        }
+        if (parent != null) {
+            val lrcName = stemOfName(fileName) + ".lrc"
+            hasLrc = try {
+                docIo.findChild(parent, lrcName)?.isDirectory == false
+            } catch (_: Exception) {
+                false
+            }
+        }
+        val roots = store.loadLibrary().roots
+        return TrackInspection(
+            trackId = track.id,
+            fileName = fileName,
+            format = format,
+            durationMs = track.durationMs,
+            hasSidecarLrc = hasLrc,
+            editability = editability(track, roots),
+            inTree = roots.any { LibraryEngine.isUnderRoot(canonical, it) },
+        )
+    }
+
+    private fun pathExtension(path: String): String {
+        val name = path.substringBefore('?').substringAfterLast('/')
+        return extensionOf(name)
+    }
+
+    private fun stemOfName(name: String): String {
+        val dot = name.lastIndexOf('.')
+        return if (dot <= 0) name else name.substring(0, dot)
+    }
 }

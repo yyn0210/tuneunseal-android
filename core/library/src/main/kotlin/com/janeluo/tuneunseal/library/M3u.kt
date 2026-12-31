@@ -9,12 +9,24 @@ data class M3uEntry(
     val path: String,
 )
 
+/** Reason categories for M3U entries skipped during import (UI maps to labels). */
+enum class M3uSkipReason {
+    REMOTE_LINK,
+    WINDOWS_PATH,
+    UNC_PATH,
+    POSIX_PATH,
+    NOT_FOUND,
+    UNSUPPORTED_FORMAT,
+    READ_FAILED,
+}
+
 /** Raw parse result before resolving entries against document storage. */
 data class ParsedM3u(
     val name: String? = null,
     val entries: List<M3uEntry> = emptyList(),
     /** Entries skipped during parsing (remote URLs other than `content://`). */
     val skipped: Int = 0,
+    val skippedReasons: Map<M3uSkipReason, Int> = emptyMap(),
 )
 
 /** Fully prepared M3U import, ready to merge into library/playlists. */
@@ -26,6 +38,7 @@ data class M3uImportPrepared(
     /** Tracks scanned from supported documents that were not in the library. */
     val newTracks: List<Track>,
     val skipped: Int,
+    val skippedReasons: Map<M3uSkipReason, Int> = emptyMap(),
 )
 
 /** Classification of one M3U path line on Android. */
@@ -130,6 +143,7 @@ object M3u {
         var name: String? = null
         val entries = ArrayList<M3uEntry>()
         var skipped = 0
+        var remoteSkipped = 0
         var pendingTitle: String? = null
         var pendingDuration: Long? = null
 
@@ -162,6 +176,7 @@ object M3u {
             }
             if (isRemoteUri(path)) {
                 skipped += 1
+                remoteSkipped += 1
             } else {
                 entries.add(
                     M3uEntry(
@@ -174,7 +189,16 @@ object M3u {
             pendingTitle = null
             pendingDuration = null
         }
-        return ParsedM3u(name = name, entries = entries, skipped = skipped)
+        return ParsedM3u(
+            name = name,
+            entries = entries,
+            skipped = skipped,
+            skippedReasons = if (remoteSkipped > 0) {
+                mapOf(M3uSkipReason.REMOTE_LINK to remoteSkipped)
+            } else {
+                emptyMap()
+            },
+        )
     }
 
     /**

@@ -258,4 +258,23 @@ class PlaylistLogicTest {
         assertEquals(60, PlaylistLogic.charCount(emojiUnique))
         assertTrue(emojiUnique.endsWith(" (2)"))
     }
+
+    @Test
+    fun validatePlaylistName_matches_creation_rules() {
+        val playlists = listOf(
+            playlist("pl-1", "Road Trip"),
+            playlist("pl-2", "华语收藏"),
+        )
+        // Null means valid.
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "  新歌单  "))
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "road trip", excludeId = "pl-1"))
+        assertEquals("歌单名称不能为空", PlaylistLogic.validatePlaylistName(playlists, "   "))
+        assertEquals("歌单名称不能超过 60 个字符", PlaylistLogic.validatePlaylistName(playlists, "a".repeat(61)))
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "a".repeat(60)))
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "\uD83C\uDFB5".repeat(60)))
+        assertEquals("已存在同名歌单", PlaylistLogic.validatePlaylistName(playlists, " road trip "))
+        assertEquals("已存在同名歌单", PlaylistLogic.validatePlaylistName(playlists, "华语收藏", excludeId = "other"))
+        // Excluding self allows keeping the same name (rename no-op).
+        assertEquals(null, PlaylistLogic.validatePlaylistName(playlists, "华语收藏", excludeId = "pl-2"))
+    }
 }

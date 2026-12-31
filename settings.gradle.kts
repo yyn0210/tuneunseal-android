@@ -20,6 +20,7 @@ enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 include(":app")
 
 include(":core:model")
+include(":core:designsystem")
 include(":core:store")
 include(":core:library")
 include(":core:playback")

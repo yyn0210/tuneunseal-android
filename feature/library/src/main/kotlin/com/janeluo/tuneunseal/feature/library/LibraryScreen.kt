@@ -1,0 +1,306 @@
+package com.janeluo.tuneunseal.feature.library
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.janeluo.tuneunseal.core.designsystem.R
+import com.janeluo.tuneunseal.designsystem.component.AlbumCard
+import com.janeluo.tuneunseal.designsystem.component.ArtistRow
+import com.janeluo.tuneunseal.designsystem.component.EmptyState
+import com.janeluo.tuneunseal.designsystem.component.ErrorState
+import com.janeluo.tuneunseal.designsystem.component.SelectionTopAppBar
+import com.janeluo.tuneunseal.designsystem.component.SkeletonRow
+import com.janeluo.tuneunseal.designsystem.component.TrackRow
+import com.janeluo.tuneunseal.designsystem.component.rememberTrackSelectionState
+import com.janeluo.tuneunseal.designsystem.model.AlbumUiModel
+import com.janeluo.tuneunseal.designsystem.model.ArtistUiModel
+import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LibraryScreen(
+    tracks: List<TrackUiModel>,
+    albums: List<AlbumUiModel>,
+    artists: List<ArtistUiModel>,
+    loading: Boolean,
+    loadError: Boolean,
+    scanning: Boolean,
+    onRetry: () -> Unit,
+    onSearch: () -> Unit,
+    onImportMusic: () -> Unit,
+    onImportM3u: () -> Unit,
+    onRescan: () -> Unit,
+    onOpenAlbum: (String) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onOpenTrack: (TrackUiModel) -> Unit,
+    onBatchAddToPlaylist: (List<String>) -> Unit,
+    onBatchToggleFavorite: (List<String>) -> Unit,
+) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val selection = rememberTrackSelectionState()
+    val selectedTracks = tracks.filter { selection.isSelected(it.id) }
+    val allFavorite = selectedTracks.isNotEmpty() && selectedTracks.all { it.isFavorite }
+
+    BackHandler(enabled = selection.isActive) { selection.clear() }
+
+    Scaffold(
+        topBar = {
+            if (selection.isActive) {
+                SelectionTopAppBar(
+                    selectedCount = selection.selectedIds.size,
+                    onClose = { selection.clear() },
+                    onAddToPlaylist = { onBatchAddToPlaylist(selection.selectedIds.toList()) },
+                    onFavorite = { onBatchToggleFavorite(selection.selectedIds.toList()) },
+                    favoriteSelected = allFavorite,
+                    onSelectAll = { selection.select(tracks.map { it.id }) },
+                    onDeselectAll = { selection.clear() },
+                    allSelected = selection.selectedIds.size == tracks.size && tracks.isNotEmpty(),
+                )
+            } else {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    title = { Text(stringResource(R.string.title_library)) },
+                    actions = {
+                        IconButton(onClick = onSearch) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = stringResource(R.string.action_search),
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = stringResource(R.string.action_more),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_import_music)) },
+                                    enabled = !scanning,
+                                    onClick = {
+                                        menuOpen = false
+                                        onImportMusic()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_import_m3u)) },
+                                    enabled = !scanning,
+                                    onClick = {
+                                        menuOpen = false
+                                        onImportM3u()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_rescan)) },
+                                    enabled = !scanning,
+                                    onClick = {
+                                        menuOpen = false
+                                        onRescan()
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            if (!selection.isActive) {
+                TabRow(selectedTabIndex = tab) {
+                    Tab(
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        text = { Text(stringResource(R.string.tab_songs)) },
+                    )
+                    Tab(
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        text = { Text(stringResource(R.string.tab_albums)) },
+                    )
+                    Tab(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        text = { Text(stringResource(R.string.tab_artists)) },
+                    )
+                }
+            }
+            if (scanning) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = if (tracks.isEmpty()) {
+                                stringResource(R.string.library_scanning)
+                            } else {
+                                stringResource(R.string.library_scanning_found, tracks.size)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            when {
+                loading -> Column { repeat(4) { SkeletonRow() } }
+                loadError -> ErrorState(
+                    title = stringResource(R.string.error_read_library_music),
+                    description = stringResource(R.string.error_read_library_music_desc),
+                    retryLabel = stringResource(R.string.action_retry),
+                    onRetry = onRetry,
+                )
+                selection.isActive -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    items(tracks, key = { it.id }) { track ->
+                        val selected = selection.isSelected(track.id)
+                        TrackRow(
+                            track = track,
+                            selected = selected,
+                            onClick = { selection.toggle(track.id) },
+                            onLongClick = { selection.toggle(track.id) },
+                        )
+                    }
+                }
+                tab == 0 -> {
+                    if (tracks.isEmpty()) {
+                        Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            EmptyState(
+                                icon = Icons.Rounded.LibraryMusic,
+                                title = stringResource(R.string.library_empty_songs),
+                                description = stringResource(R.string.library_empty_songs_desc),
+                                primaryLabel = stringResource(R.string.action_import_music),
+                                onPrimary = onImportMusic,
+                                secondaryLabel = stringResource(R.string.action_import_m3u),
+                                onSecondary = onImportM3u,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 16.dp),
+                        ) {
+                            items(tracks, key = { it.id }) { track ->
+                                TrackRow(
+                                    track = track,
+                                    selected = null,
+                                    onClick = { onOpenTrack(track) },
+                                    onLongClick = { selection.toggle(track.id) },
+                                    onMore = { onOpenTrack(track) },
+                                )
+                            }
+                        }
+                    }
+                }
+                tab == 1 -> {
+                    if (albums.isEmpty()) {
+                        EmptyState(
+                            icon = Icons.Rounded.Album,
+                            title = stringResource(R.string.library_empty_albums),
+                            description = stringResource(R.string.library_empty_albums_desc),
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(12.dp, 12.dp, 12.dp, 24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(albums, key = { it.name }) { album ->
+                                AlbumCard(album = album, onClick = { onOpenAlbum(album.name) })
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    if (artists.isEmpty()) {
+                        EmptyState(
+                            icon = Icons.Rounded.Person,
+                            title = stringResource(R.string.library_empty_artists),
+                            description = stringResource(R.string.library_empty_artists_desc),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
+                            items(artists, key = { it.name }) { artist ->
+                                ArtistRow(artist = artist, onClick = { onOpenArtist(artist.name) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

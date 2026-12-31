@@ -71,6 +71,28 @@ object PlaylistLogic {
         return playlist
     }
 
+    /**
+     * Validate a playlist name using the same rules as create/rename and
+     * return the user-facing error message, or null when valid. [excludeId]
+     * is the playlist being renamed (excluded from duplicate checks).
+     */
+    fun validatePlaylistName(
+        playlists: List<Playlist>,
+        name: String,
+        excludeId: String? = null,
+    ): String? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return "歌单名称不能为空"
+        if (charCount(trimmed) > MAX_PLAYLIST_NAME_CHARS) {
+            return "歌单名称不能超过 $MAX_PLAYLIST_NAME_CHARS 个字符"
+        }
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (playlists.any { it.id != excludeId && it.name.trim().lowercase(Locale.ROOT) == lower }) {
+            return "已存在同名歌单"
+        }
+        return null
+    }
+
     /** Delete a playlist by ID. Returns true if one was removed. */
     fun deletePlaylist(playlists: MutableList<Playlist>, id: String): Boolean =
         playlists.removeAll { it.id == id }
