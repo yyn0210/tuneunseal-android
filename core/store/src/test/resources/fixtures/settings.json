@@ -1,0 +1,23 @@
+{
+  "theme": "light",
+  "volume": 0.35,
+  "muted": true,
+  "play_mode": "shuffle",
+  "eq_enabled": false,
+  "eq_preset": "rock",
+  "eq_gains_db": [4.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+  "loudness_enabled": true,
+  "auto_check_updates": true,
+  "update_url": "https://updates.example.com/latest.json",
+  "close_to_tray": false,
+  "playback_speed": 1.5,
+  "online_sources": [" beta ", "alpha", "alpha", ""],
+  "online_sources_set": true,
+  "online_limit": 33,
+  "download_dir": "/storage/emulated/0/Download/TuneUnseal",
+  "disabled_plugins": [" beta.two ", "alpha.one", "INVALID", "alpha.one"],
+  "legal_notice_accepted": true,
+  "future_field": {
+    "nested": [1, 2, 3]
+  }
+}

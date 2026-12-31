@@ -1,0 +1,16 @@
+{
+  "network": {
+    "api.example.com": "allow",
+    "cdn.example.com": "deny"
+  },
+  "file_read": {
+    "mode": "allow",
+    "directories": [
+      "/storage/emulated/0/Music"
+    ]
+  },
+  "file_write": {
+    "mode": "ask"
+  },
+  "unknown_field": true
+}

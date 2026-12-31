@@ -1,0 +1,24 @@
+{
+  "queue": [
+    {
+      "id": "track-1",
+      "title": "Hello World",
+      "artist": "Example Artist",
+      "album": "Example Album",
+      "path": "/storage/emulated/0/Music/hello.mp3",
+      "duration_ms": 123456,
+      "source_label": null
+    },
+    {
+      "id": "q-2",
+      "title": "Remote Track",
+      "path": "https://cdn.example.com/audio/remote.m4a",
+      "duration_ms": 5000,
+      "source_label": "Example Source",
+      "unknown": 1
+    }
+  ],
+  "current_index": 1,
+  "position_ms": 1200,
+  "future": "ignored"
+}

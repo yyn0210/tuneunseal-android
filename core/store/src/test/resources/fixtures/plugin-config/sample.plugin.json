@@ -1,0 +1,9 @@
+{
+  "endpoint": "https://example.com/api",
+  "limit": 20,
+  "enabled": true,
+  "labels": ["alpha", "beta"],
+  "nested": {
+    "value": null
+  }
+}
