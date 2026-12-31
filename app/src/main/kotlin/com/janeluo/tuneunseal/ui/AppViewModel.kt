@@ -119,6 +119,14 @@ class AppViewModel(
 
     private val controller = PlaybackControllerHolder.get(application)
 
+    private val tagSaveCoordinator = TagSaveCoordinator(
+        editTags = { trackId, edit -> gateway.editTags(trackId, edit) },
+        refreshLibrary = { loadNow() },
+        updatePlaybackMetadata = { id, title, artist, album ->
+            controller.updateTrackMetadata(id, title, artist, album)
+        },
+    )
+
     private val _importResult = MutableStateFlow<ImportResultUi?>(null)
     val importResult: StateFlow<ImportResultUi?> = _importResult.asStateFlow()
 
@@ -712,8 +720,7 @@ class AppViewModel(
         _state.update { it.copy(savingTagTrackId = trackId, tagSaveError = null) }
         viewModelScope.launch {
             try {
-                gateway.editTags(trackId, edit)
-                loadNow()
+                tagSaveCoordinator.save(trackId, edit)
                 _state.update { it.copy(savingTagTrackId = null) }
                 onResult(TagSaveOutcome.Saved)
                 emit(UiEvent.Message(DsR.string.tag_saved))

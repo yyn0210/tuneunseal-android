@@ -9,10 +9,11 @@ import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
  * object, so rotation/recreation restores or drops both together and never
  * leaves a stale playlist id behind.
  *
- * [sourceTrackIds] is the visible list the sheet was opened from (used by the
- * sheet's Play / Play next actions). It is deliberately runtime-only: after
- * recreation the sheet falls back to a single-track queue instead of pushing a
- * potentially large id list through saved instance state.
+ * [showPlayActions] is saved too, so the Player "more" sheet (which hides
+ * Play / Play next) keeps hiding them after rotation. [sourceTrackIds] is
+ * deliberately runtime-only: after recreation the sheet falls back to a
+ * single-track queue instead of pushing a potentially large id list through
+ * saved instance state.
  */
 internal data class TrackActionTarget(
     val trackId: String,
@@ -52,11 +53,21 @@ internal fun playlistTrackActionTarget(
 )
 
 internal fun TrackActionTarget?.toSaved(): List<String> =
-    if (this == null) emptyList() else listOf(trackId, playlistId.orEmpty())
+    if (this == null) {
+        emptyList()
+    } else {
+        listOf(trackId, playlistId.orEmpty(), if (showPlayActions) "1" else "0")
+    }
 
 internal fun trackActionTargetFromSaved(saved: List<String>): TrackActionTarget? {
     if (saved.isEmpty()) return null
     val trackId = saved.getOrNull(0)?.takeIf { it.isNotEmpty() } ?: return null
     val playlistId = saved.getOrNull(1)?.takeIf { it.isNotEmpty() }
-    return TrackActionTarget(trackId = trackId, playlistId = playlistId)
+    // Legacy saved state without the third slot defaults to showing Play actions.
+    val showPlayActions = saved.getOrNull(2)?.let { it != "0" } ?: true
+    return TrackActionTarget(
+        trackId = trackId,
+        playlistId = playlistId,
+        showPlayActions = showPlayActions,
+    )
 }

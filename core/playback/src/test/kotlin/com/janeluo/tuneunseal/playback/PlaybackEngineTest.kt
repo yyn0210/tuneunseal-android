@@ -34,8 +34,19 @@ class PlaybackEngineTest {
         mode = mode,
         seed = 42L,
         clockMs = { now },
-        sessionWriter = store?.let { s -> { session: SessionState -> s.saveSession(session) } },
-        recordHistory = store?.let { s -> { id: String, atMs: Long -> s.recordHistory(id, atMs) } },
+        wallClockMs = { now },
+        sessionWriter = store?.let { s ->
+            SessionWriter { session, onResult ->
+                s.saveSession(session)
+                onResult(true)
+            }
+        },
+        recordHistory = store?.let { s ->
+            HistoryRecorder { id, atMs, onResult ->
+                s.recordHistory(id, atMs)
+                onResult(true)
+            }
+        },
         initialHistoryTop = store?.historyTop(),
     )
 
@@ -596,15 +607,175 @@ class PlaybackEngineTest {
     }
 
     @Test
-    fun release_persists_session() {
+    fun release_does_not_write_and_current_session_carries_position() {
         val fake = FakePlaybackBackend(10_000L)
         val store = InMemorySessionStore()
         val engine = engine(fake, PlayMode.SEQUENTIAL, store)
         engine.playQueue(items(1, 10_000L), 0)
         fake.advance(700L)
         engine.tick()
+        val savesBeforeRelease = store.saveCount
+        assertEquals(700L, engine.currentSession().positionMs)
         engine.release()
+        assertEquals(savesBeforeRelease, store.saveCount)
         assertEquals(700L, store.saved.positionMs)
+    }
+
+    @Test
+    fun in_flight_write_failure_keeps_dirty_and_retries_after_throttle() {
+        val fake = FakePlaybackBackend(30_000L)
+        val writer = ManualSessionWriter()
+        val engine = PlaybackEngine(
+            backend = fake,
+            mode = PlayMode.SEQUENTIAL,
+            seed = 42L,
+            clockMs = { now },
+            wallClockMs = { now },
+            sessionWriter = writer,
+        )
+        engine.playQueue(items(1, 30_000L), 0)
+        engine.tick()
+        assertEquals(1, writer.requests.size)
+        assertEquals(0L, writer.requests[0].first.positionMs)
+
+        // A tick while the write is in flight coalesces, never overlaps writes.
+        fake.advance(500L)
+        now += 500L
+        engine.tick()
+        assertEquals(1, writer.requests.size)
+
+        // Failure: bookkeeping is not advanced, state stays dirty, retry is throttled.
+        writer.requests[0].second(false)
+        now += 100L
+        engine.tick()
+        assertEquals(1, writer.requests.size)
+        assertEquals(500L, engine.snapshot().positionMs)
+
+        // After the 1s retry delay the next tick writes the newest snapshot.
+        now += 900L
+        engine.tick()
+        assertEquals(2, writer.requests.size)
+        assertEquals(500L, writer.requests[1].first.positionMs)
+        writer.requests[1].second(true)
+
+        // Success cleared dirty: no immediate extra write inside the 2s window.
+        fake.advance(100L)
+        now += 100L
+        engine.tick()
+        assertEquals(2, writer.requests.size)
+    }
+
+    @Test
+    fun mutation_during_in_flight_write_is_persisted_by_the_follow_up_write() {
+        val fake = FakePlaybackBackend(10_000L)
+        val writer = ManualSessionWriter()
+        val engine = PlaybackEngine(
+            backend = fake,
+            mode = PlayMode.SEQUENTIAL,
+            seed = 42L,
+            clockMs = { now },
+            wallClockMs = { now },
+            sessionWriter = writer,
+        )
+        engine.playQueue(items(2, 10_000L), 0)
+        engine.tick()
+        assertEquals(1, writer.requests.size)
+        assertEquals("Track 0", writer.requests[0].first.queue.first().title)
+
+        assertTrue(engine.updateTrackMetadata("track-0", "Edited", "Artist 2", "Album 2"))
+        engine.tick()
+        assertEquals(1, writer.requests.size) // still in flight
+
+        // Completing the stale write triggers exactly one queued follow-up with new metadata.
+        writer.requests[0].second(true)
+        assertEquals(2, writer.requests.size)
+        val second = writer.requests[1].first.queue.first { it.id == "track-0" }
+        assertEquals("Edited", second.title)
+        assertEquals("Artist 2", second.artist)
+        assertEquals("Album 2", second.album)
+
+        writer.requests[1].second(true)
+        engine.tick()
+        assertEquals(2, writer.requests.size)
+    }
+
+    @Test
+    fun throwing_history_recorder_is_isolated_and_retried_with_throttle() {
+        val fake = FakePlaybackBackend(5_000L)
+        var attempts = 0
+        var fail = true
+        val engine = PlaybackEngine(
+            backend = fake,
+            mode = PlayMode.REPEAT_ALL,
+            seed = 42L,
+            clockMs = { now },
+            wallClockMs = { now },
+            recordHistory = HistoryRecorder { _, _, onResult ->
+                attempts += 1
+                if (fail) throw IllegalStateException("disk full") else onResult(true)
+            },
+        )
+        engine.playQueue(items(1, 5_000L), 0)
+        engine.tick()
+        assertEquals(1, attempts)
+        assertTrue(engine.snapshot().isPlaying)
+        assertEquals(1, engine.snapshot().queueLen)
+        assertNull(engine.snapshot().lastError)
+
+        now += 100L
+        engine.tick()
+        assertEquals(1, attempts) // throttled
+
+        fail = false
+        now += 1_000L
+        engine.tick()
+        assertEquals(2, attempts)
+
+        now += 100L
+        engine.tick()
+        assertEquals(2, attempts) // deduped after success
+        assertTrue(engine.snapshot().isPlaying)
+    }
+
+    @Test
+    fun async_history_failure_keeps_playback_state_and_retries_later() {
+        val fake = FakePlaybackBackend(5_000L)
+        val completions = ArrayList<(Boolean) -> Unit>()
+        val engine = PlaybackEngine(
+            backend = fake,
+            mode = PlayMode.REPEAT_ALL,
+            seed = 42L,
+            clockMs = { now },
+            wallClockMs = { now },
+            recordHistory = HistoryRecorder { _, _, onResult -> completions.add(onResult) },
+        )
+        engine.playQueue(items(1, 5_000L), 0)
+        engine.tick()
+        assertEquals(1, completions.size)
+        completions[0](false)
+        assertTrue(engine.snapshot().isPlaying)
+        assertEquals(1, engine.snapshot().queueLen)
+
+        now += 500L
+        engine.tick()
+        assertEquals(1, completions.size)
+
+        now += 500L
+        engine.tick()
+        assertEquals(2, completions.size)
+        completions[1](true)
+        now += 100L
+        engine.tick()
+        assertEquals(2, completions.size)
+        assertTrue(engine.snapshot().isPlaying)
+    }
+
+    private class ManualSessionWriter : SessionWriter {
+        val requests = ArrayList<Pair<SessionState, (Boolean) -> Unit>>()
+
+        override fun write(session: SessionState, onResult: (Boolean) -> Unit) {
+            requests.add(session to onResult)
+        }
     }
 
     @Test

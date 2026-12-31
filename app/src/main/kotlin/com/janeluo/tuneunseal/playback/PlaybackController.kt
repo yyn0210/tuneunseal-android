@@ -11,6 +11,8 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -45,16 +47,22 @@ import java.io.File
  * Responsibilities:
  * - owns the pure [PlaybackEngine] + [Media3Backend] and exposes an immutable
  *   [StateFlow] snapshot to the UI;
- * - restores `session.json` lazily at startup (missing sources removed, paused
- *   at the clamped saved position) and never auto-plays;
+ * - restores `session.json` asynchronously: settings/session/history reads and
+ *   SAF/file `sourceExists` probes run on the serial IO executor of
+ *   [PlaybackStorage]; the sanitized result is applied on the main thread only
+ *   if the user has not interacted with playback meanwhile;
  * - runs the engine tick loop (~10 Hz) while playing or while a sleep countdown
- *   is active (real-time countdown also while paused);
+ *   is active (real-time countdown also while paused); engine mutations stay on
+ *   the main thread and only immutable snapshots/async write requests cross to
+ *   the IO executor;
  * - requests/abandons audio focus and applies [AudioFocusPolicy] decisions
  *   (pause on loss, resume after transient loss only when the user did not
  *   pause, duck to 20% on can-duck, pause on headphone/BT disconnect);
- * - persists play mode, speed and volume in `settings.json` and records real
- *   playback history through the same [Store] as M1 (`history.json` /
- *   `history_times.json`).
+ * - persists play mode, speed and volume in `settings.json` (read-modify-write
+ *   on the IO executor) and records real playback history through the same
+ *   [Store] as M1 (`history.json` / `history_times.json`);
+ * - on service destroy awaits the final session flush (bounded timeout) before
+ *   reloading the paused restored state.
  *
  * All engine mutations run on the main thread; caller threads are posted to
  * the main looper.
@@ -63,6 +71,7 @@ import java.io.File
 class PlaybackController private constructor(
     private val appContext: Context,
     private val store: Store,
+    private val seedProvider: () -> Long = { ShuffleSeed.next() },
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -77,13 +86,19 @@ class PlaybackController private constructor(
     val historyEvents: SharedFlow<Unit> = _historyEvents.asSharedFlow()
 
     private val backend = Media3Backend(appContext)
-    private val sessionStore = AndroidSessionStore(store) {
-        _historyEvents.tryEmit(Unit)
-    }
+    private val storage = PlaybackStorage(
+        backend = AndroidPlaybackStorageBackend(store),
+        io = ThreadSerialIoExecutor("tuneunseal-playback-io"),
+        postToMain = { task -> mainHandler.post(task) },
+        onHistoryChanged = { _historyEvents.tryEmit(Unit) },
+        onError = { operation, error ->
+            Log.w(TAG, "Playback storage $operation failed", error)
+        },
+    )
     private val focusPolicy = AudioFocusPolicy()
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    /** Current engine; replaced with a fresh restored instance when the service stops. */
+    /** Current engine; replaced with a fresh restored instance after async loads. */
     internal var engine: PlaybackEngine
         private set
 
@@ -93,6 +108,9 @@ class PlaybackController private constructor(
     private var serviceAttached = false
     private var hasAudioFocus = false
     private var lastPublishedKey: String? = null
+
+    /** Bumped by any user/system interaction so late startup loads never clobber it. */
+    private var interactionGeneration = 0L
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         onFocusChange(focusChange)
@@ -111,6 +129,12 @@ class PlaybackController private constructor(
             .build()
     }
 
+    /**
+     * Registered once on the application context with RECEIVER_NOT_EXPORTED.
+     * The controller is a process-lifetime singleton, so the receiver lives for
+     * the process lifetime (documented in `docs/parity-differences.md`); it is
+     * never leaked through an Activity/Service context.
+     */
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
@@ -120,12 +144,7 @@ class PlaybackController private constructor(
     }
 
     init {
-        val settings = store.loadSettings()
-        engine = buildEngine(settings)
-        PlaybackSession.restore(engine, store.loadSession(), backend::sourceExists)
-        engine.setVolume(settings.volume.toFloat())
-        engine.setMuted(settings.muted)
-        engine.setSpeed(settings.playbackSpeed)
+        engine = buildEngine(Settings(), initialHistoryTop = null)
 
         ContextCompat.registerReceiver(
             appContext,
@@ -136,28 +155,63 @@ class PlaybackController private constructor(
 
         _snapshot.value = engine.snapshot()
         lastPublishedKey = structureKey(_snapshot.value)
+        loadPersistedState(initial = true)
     }
 
     // -----------------------------------------------------------------------
     // Engine construction & persistence helpers
     // -----------------------------------------------------------------------
 
-    private fun buildEngine(settings: Settings): PlaybackEngine = PlaybackEngine(
-        backend = backend,
-        mode = settings.playMode,
-        clockMs = { System.currentTimeMillis() },
-        sessionWriter = sessionStore::saveSession,
-        recordHistory = sessionStore::recordHistory,
-        initialHistoryTop = sessionStore.historyTop(),
-        onEvent = { event -> _events.tryEmit(event) },
-    )
+    private fun buildEngine(settings: Settings, initialHistoryTop: String?): PlaybackEngine =
+        PlaybackEngineBootstrap.build(
+            backend = backend,
+            settings = settings,
+            seed = seedProvider(),
+            // Monotonic clock for timers/throttles; wall clock only for history timestamps.
+            clockMs = { SystemClock.elapsedRealtime() },
+            wallClockMs = { System.currentTimeMillis() },
+            sessionWriter = SessionWriter { session, onResult ->
+                storage.saveSession(session, onResult)
+            },
+            recordHistory = HistoryRecorder { trackId, atMs, onResult ->
+                storage.recordHistory(trackId, atMs, onResult)
+            },
+            initialHistoryTop = initialHistoryTop,
+            onEvent = { event -> _events.tryEmit(event) },
+        )
+
+    /**
+     * Loads settings, the sanitized session (source probes run on the IO
+     * executor) and history top, then applies them on the main thread. Results
+     * that arrive after user/system interaction are discarded so startup never
+     * clobbers fresh state.
+     */
+    private fun loadPersistedState(initial: Boolean) {
+        val generation = interactionGeneration
+        storage.loadStartup(
+            sanitizeSession = { saved -> PlaybackSession.sanitize(saved, backend::sourceExists) },
+        ) { loaded ->
+            if (interactionGeneration != generation) return@loadStartup
+            val fresh = buildEngine(loaded.settings, loaded.historyTop)
+            fresh.setVolume(loaded.settings.volume.toFloat())
+            fresh.setMuted(loaded.settings.muted)
+            fresh.setSpeed(loaded.settings.playbackSpeed)
+            PlaybackSession.restore(fresh, loaded.session) { true }
+            engine = fresh
+            lastPublishedKey = null
+            publishSnapshot(forcePlayer = true)
+            if (!initial) ensureTickLoop()
+        }
+    }
 
     private fun persistSettings(transform: (Settings) -> Settings) {
-        try {
-            store.saveSettings(transform(store.loadSettings()))
-        } catch (_: Exception) {
-            // Settings persistence must never crash playback.
-        }
+        // Read-modify-write is serialized on the storage IO executor; settings
+        // persistence failures are logged there and must never crash playback.
+        storage.updateSettings(transform)
+    }
+
+    private fun noteUserInteraction() {
+        interactionGeneration += 1
     }
 
     private fun runOnMain(block: () -> Unit) {
@@ -179,22 +233,16 @@ class PlaybackController private constructor(
     internal fun onServiceDestroyed() = runOnMain {
         if (!serviceAttached) return@runOnMain
         serviceAttached = false
-        engine.persistSessionNow()
+        tickJob?.cancel()
+        tickJob = null
+        // Capture the final immutable session, serialize it behind queued
+        // writes on the IO executor and await its completion (bounded) before
+        // releasing the backend and reloading the paused restored state.
+        val finalSession = engine.currentSession()
+        storage.saveSessionBlocking(finalSession, SERVICE_DESTROY_FLUSH_TIMEOUT_MS)
         engine.release()
         abandonAudioFocusInternal()
-        resetEngineFromSession()
-    }
-
-    private fun resetEngineFromSession() {
-        val settings = store.loadSettings()
-        val fresh = buildEngine(settings)
-        PlaybackSession.restore(fresh, store.loadSession(), backend::sourceExists)
-        fresh.setVolume(settings.volume.toFloat())
-        fresh.setMuted(settings.muted)
-        fresh.setSpeed(settings.playbackSpeed)
-        engine = fresh
-        lastPublishedKey = null
-        publishSnapshot(forcePlayer = true)
+        loadPersistedState(initial = false)
     }
 
     // -----------------------------------------------------------------------
@@ -312,6 +360,7 @@ class PlaybackController private constructor(
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> AudioFocusPolicy.Event.LOSS_TRANSIENT_CAN_DUCK
             else -> return@runOnMain
         }
+        noteUserInteraction()
         val decision = focusPolicy.onFocusChange(event, engine.snapshot().isPlaying)
         if (decision.restoreVolume) engine.setDucked(false)
         if (decision.duck) engine.setDucked(true)
@@ -337,6 +386,7 @@ class PlaybackController private constructor(
     }
 
     private fun onBecomingNoisy() = runOnMain {
+        noteUserInteraction()
         val decision = focusPolicy.onFocusChange(
             AudioFocusPolicy.Event.BECOMING_NOISY,
             engine.snapshot().isPlaying,
@@ -354,6 +404,7 @@ class PlaybackController private constructor(
     // -----------------------------------------------------------------------
 
     fun playQueue(items: List<QueueItem>, start: Int = 0) = runOnMain {
+        noteUserInteraction()
         if (items.isEmpty()) {
             focusPolicy.onUserPauseOrStop()
             engine.playQueue(emptyList(), 0)
@@ -373,6 +424,7 @@ class PlaybackController private constructor(
     }
 
     fun play() = runOnMain {
+        noteUserInteraction()
         if (engine.snapshot().current == null) return@runOnMain
         if (!requestFocusForPlay()) {
             focusPolicy.reset()
@@ -386,6 +438,7 @@ class PlaybackController private constructor(
     }
 
     fun pause() = runOnMain {
+        noteUserInteraction()
         focusPolicy.onUserPauseOrStop()
         engine.pause()
         abandonAudioFocusInternal()
@@ -393,17 +446,30 @@ class PlaybackController private constructor(
     }
 
     fun togglePlayPause() = runOnMain {
+        noteUserInteraction()
         if (engine.snapshot().isPlaying) {
             focusPolicy.onUserPauseOrStop()
             engine.pause()
             abandonAudioFocusInternal()
             commit()
         } else {
-            play()
+            if (engine.snapshot().current == null) return@runOnMain
+            if (!requestFocusForPlay()) {
+                focusPolicy.reset()
+                engine.onInterruption(PlaybackInterruption.FOCUS_DENIED)
+                commit(tick = false)
+                return@runOnMain
+            }
+            focusPolicy.onUserPlay()
+            engine.play()
+            commit()
         }
     }
 
-    fun next() = runOnMain { nextInternal() }
+    fun next() = runOnMain {
+        noteUserInteraction()
+        nextInternal()
+    }
 
     private fun nextInternal() {
         if (engine.snapshot().current == null) return
@@ -418,7 +484,10 @@ class PlaybackController private constructor(
         commit()
     }
 
-    fun previous() = runOnMain { previousInternal() }
+    fun previous() = runOnMain {
+        noteUserInteraction()
+        previousInternal()
+    }
 
     private fun previousInternal() {
         if (engine.snapshot().current == null) return
@@ -436,6 +505,7 @@ class PlaybackController private constructor(
     fun jumpTo(index: Int): Boolean {
         var result = false
         runOnMainSync {
+            noteUserInteraction()
             if (index < 0 || index >= engine.snapshot().queueLen) return@runOnMainSync
             if (!requestFocusForPlay()) {
                 focusPolicy.reset()
@@ -452,12 +522,14 @@ class PlaybackController private constructor(
     }
 
     fun seek(positionMs: Long) = runOnMain {
+        noteUserInteraction()
         if (engine.snapshot().current == null) return@runOnMain
         engine.seek(positionMs)
         commit(forcePlayer = true)
     }
 
     fun retry() = runOnMain {
+        noteUserInteraction()
         if (engine.snapshot().current == null) return@runOnMain
         if (!requestFocusForPlay()) {
             focusPolicy.reset()
@@ -472,6 +544,7 @@ class PlaybackController private constructor(
 
     /** Explicit stop (notification stop action, media key stop, UI stop). */
     fun stop() = runOnMain {
+        noteUserInteraction()
         focusPolicy.onUserPauseOrStop()
         engine.stop()
         abandonAudioFocusInternal()
@@ -480,6 +553,7 @@ class PlaybackController private constructor(
 
     /** Clears every sleep timer (e.g. queue cleared). */
     fun clearQueue() = runOnMain {
+        noteUserInteraction()
         focusPolicy.onUserPauseOrStop()
         engine.clearQueue()
         abandonAudioFocusInternal()
@@ -487,6 +561,7 @@ class PlaybackController private constructor(
     }
 
     fun removeFromQueue(index: Int) = runOnMain {
+        noteUserInteraction()
         val snap = engine.snapshot()
         if (index < 0 || index >= snap.queueLen) return@runOnMain
         val wasCurrent = snap.queueIndex == index
@@ -499,6 +574,7 @@ class PlaybackController private constructor(
     }
 
     fun playNext(item: QueueItem) = runOnMain {
+        noteUserInteraction()
         engine.playNext(item)
         // If the queue was empty the item becomes a stopped current item; a
         // countdown timer is left untouched (setAfterCurrent is cleared by the engine).
@@ -506,24 +582,32 @@ class PlaybackController private constructor(
     }
 
     fun appendToQueue(items: List<QueueItem>) = runOnMain {
+        noteUserInteraction()
         if (items.isEmpty()) return@runOnMain
         engine.appendToQueue(items)
         commit()
     }
 
+    /**
+     * Refreshes queue/current metadata after a successful tag edit and marks
+     * the session dirty (the committed tick persists the updated queue).
+     */
     fun updateTrackMetadata(id: String, title: String, artist: String, album: String) = runOnMain {
+        noteUserInteraction()
         if (engine.updateTrackMetadata(id, title, artist, album)) {
             commit(forcePlayer = true)
         }
     }
 
     fun setMode(mode: PlayMode) = runOnMain {
+        noteUserInteraction()
         engine.setMode(mode)
         persistSettings { it.copy(playMode = mode) }
         commit(tick = false)
     }
 
     fun cycleMode() = runOnMain {
+        noteUserInteraction()
         val next = engine.snapshot().mode.next()
         engine.setMode(next)
         persistSettings { it.copy(playMode = next) }
@@ -531,6 +615,7 @@ class PlaybackController private constructor(
     }
 
     fun setSpeed(speed: Double) = runOnMain {
+        noteUserInteraction()
         val safe = sanitizePlaybackSpeed(speed)
         engine.setSpeed(safe)
         persistSettings { it.copy(playbackSpeed = safe) }
@@ -538,6 +623,7 @@ class PlaybackController private constructor(
     }
 
     fun setVolume(volume: Float) = runOnMain {
+        noteUserInteraction()
         engine.setVolume(volume)
         val safe = if (volume.isFinite()) volume.coerceIn(0f, 1f) else 1f
         persistSettings { it.copy(volume = safe.toDouble()) }
@@ -545,6 +631,7 @@ class PlaybackController private constructor(
     }
 
     fun setMuted(muted: Boolean) = runOnMain {
+        noteUserInteraction()
         engine.setMuted(muted)
         persistSettings { it.copy(muted = muted) }
         commit(tick = false)
@@ -555,26 +642,31 @@ class PlaybackController private constructor(
     // -----------------------------------------------------------------------
 
     fun setSleepCountdown(minutes: Int) = runOnMain {
+        noteUserInteraction()
         engine.setSleepCountdown(minutes * 60_000L)
         commit(tick = false)
     }
 
     fun setSleepAfterCurrent() = runOnMain {
+        noteUserInteraction()
         engine.setSleepAfterCurrent(true)
         commit(tick = false)
     }
 
     fun clearSleepTimer() = runOnMain {
+        noteUserInteraction()
         engine.clearSleepTimer()
         commit(tick = false)
     }
 
     fun clearInterruption() = runOnMain {
+        noteUserInteraction()
         engine.clearInterruption()
         publishSnapshot()
     }
 
     fun onHistoryCleared() = runOnMain {
+        noteUserInteraction()
         engine.onHistoryCleared()
     }
 
@@ -600,6 +692,7 @@ class PlaybackController private constructor(
 
     internal fun onExternalSeek(mediaItemIndex: Int, positionMs: Long, command: Int) {
         runOnMain {
+            noteUserInteraction()
             val snap = engine.snapshot()
             when (command) {
                 Player.COMMAND_SEEK_TO_NEXT,
@@ -668,6 +761,8 @@ class PlaybackController private constructor(
 
     companion object {
         private const val TICK_MS = 100L
+        private const val SERVICE_DESTROY_FLUSH_TIMEOUT_MS = 2_000L
+        private const val TAG = "TuneUnsealPlayback"
 
         fun create(context: Context): PlaybackController {
             val appContext = context.applicationContext

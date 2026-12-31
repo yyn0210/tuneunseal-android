@@ -85,9 +85,12 @@ class PlaybackEngine(
     private val backend: PlaybackBackend,
     mode: PlayMode = PlayMode.REPEAT_ALL,
     seed: Long = DEFAULT_SHUFFLE_SEED,
-    private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val sessionWriter: ((SessionState) -> Unit)? = null,
-    private val recordHistory: ((String, Long) -> Unit)? = null,
+    /** Monotonic clock used for sleep timers, tick throttling and retries. */
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** Wall clock used only for history timestamps (`history_times.json`). */
+    private val wallClockMs: () -> Long = { System.currentTimeMillis() },
+    private val sessionWriter: SessionWriter? = null,
+    private val recordHistory: HistoryRecorder? = null,
     initialHistoryTop: String? = null,
     private val onEvent: (PlaybackEvent) -> Unit = {},
 ) {
@@ -108,8 +111,19 @@ class PlaybackEngine(
     private var lastHistoryTop: String? = initialHistoryTop
     private var generation = 0L
     private var sessionDirty = false
+    private var sessionMutationSeq = 0L
+    private var sessionWriteInFlight = false
+    private var sessionWriteQueued = false
+    private var nextSessionRetryAtMs = 0L
+    private var historyWriteInFlight = false
+    private var nextHistoryRetryAtMs = 0L
     private var lastSessionSaveMs = clockMs()
     private var lastSavedPositionMs = 0L
+
+    private fun markSessionDirty() {
+        sessionDirty = true
+        sessionMutationSeq += 1
+    }
 
     /** Snapshot captured before the most recent tick, used for change detection. */
     private var lastObserved: Observed = Observed()
@@ -172,7 +186,7 @@ class PlaybackEngine(
         sleepTimer.setAfterCurrent(false)
         lastError = null
         interruption = null
-        sessionDirty = true
+        markSessionDirty()
         if (queue.current == null) {
             val err = backend.stop()
             setStoppedState()
@@ -205,6 +219,7 @@ class PlaybackEngine(
         lastSavedPositionMs = positionMs
         lastSessionSaveMs = clockMs()
         sessionDirty = false
+        sessionMutationSeq += 1
         generation += 1
         lastObserved = observe()
     }
@@ -229,14 +244,14 @@ class PlaybackEngine(
                 queue.insertAt(queue.len, item)
             }
         }
-        sessionDirty = true
+        markSessionDirty()
     }
 
     /** Inserts [item] after the current item ("play next"). */
     fun playNext(item: QueueItem) {
         val hadCurrent = queue.current != null
         val insertedIndex = queue.insertNext(item)
-        sessionDirty = true
+        markSessionDirty()
         if (!hadCurrent) {
             // Empty queue: the item becomes the stopped current item, not started.
             backend.stop()
@@ -256,7 +271,7 @@ class PlaybackEngine(
         if (index >= queue.len) return
         val wasCurrent = queue.currentIndex == index
         queue.removeAt(index)
-        sessionDirty = true
+        markSessionDirty()
         if (wasCurrent) {
             backend.stop()
             setStoppedState()
@@ -276,7 +291,7 @@ class PlaybackEngine(
         sleepTimer.clear()
         lastError = null
         interruption = null
-        sessionDirty = true
+        markSessionDirty()
         if (err != null) lastError = err
     }
 
@@ -287,7 +302,7 @@ class PlaybackEngine(
         sleepTimer.setAfterCurrent(false)
         lastError = null
         interruption = null
-        sessionDirty = true
+        markSessionDirty()
         loadAndPlay(0L)
         return true
     }
@@ -295,7 +310,7 @@ class PlaybackEngine(
     /** Refresh display metadata for matching queue items (tag edits). */
     fun updateTrackMetadata(id: String, title: String, artist: String, album: String): Boolean {
         val changed = queue.updateMetadata(id, title, artist, album)
-        if (changed) sessionDirty = true
+        if (changed) markSessionDirty()
         return changed
     }
 
@@ -317,7 +332,7 @@ class PlaybackEngine(
                 isPlaying = true
                 lastError = null
                 interruption = null
-                sessionDirty = true
+                markSessionDirty()
             } else {
                 isPlaying = false
                 lastError = err
@@ -335,7 +350,7 @@ class PlaybackEngine(
             isPlaying = false
             positionMs = clampPosition(backend.positionMs())
             interruption = null
-            sessionDirty = true
+            markSessionDirty()
         } else {
             lastError = err
         }
@@ -355,7 +370,7 @@ class PlaybackEngine(
             sleepTimer.setAfterCurrent(false)
             lastError = null
             interruption = null
-            sessionDirty = true
+            markSessionDirty()
             loadAndPlay(0L)
         }
     }
@@ -367,7 +382,7 @@ class PlaybackEngine(
             sleepTimer.setAfterCurrent(false)
             lastError = null
             interruption = null
-            sessionDirty = true
+            markSessionDirty()
             loadAndPlay(0L)
         }
     }
@@ -378,14 +393,14 @@ class PlaybackEngine(
         val target = clampPosition(positionMs.coerceAtLeast(0L))
         if (!loaded) {
             this.positionMs = target
-            sessionDirty = true
+            markSessionDirty()
             return
         }
         val previous = this.positionMs
         val err = backend.seekTo(target)
         if (err == null) {
             this.positionMs = target
-            sessionDirty = true
+            markSessionDirty()
         } else {
             this.positionMs = previous
             lastError = err
@@ -418,7 +433,7 @@ class PlaybackEngine(
     fun stop() {
         val err = backend.stop()
         setStoppedState()
-        sessionDirty = true
+        markSessionDirty()
         interruption = null
         if (err != null) lastError = err
     }
@@ -521,10 +536,33 @@ class PlaybackEngine(
         }
 
         // 4. Record real playback history (skip source-labeled remote items).
+        // Asynchronous recorders report failure through the callback; a
+        // synchronous throw (legacy/fake store) is isolated the same way so a
+        // history failure never changes playback state and is retried later.
         val playing = queue.current
         if (isPlaying && playing != null && playing.sourceLabel == null && lastHistoryTop != playing.id) {
-            recordHistory?.invoke(playing.id, nowMs)
-            lastHistoryTop = playing.id
+            val retryAllowed = nextHistoryRetryAtMs == 0L || clockMs() >= nextHistoryRetryAtMs
+            if (!historyWriteInFlight && retryAllowed) {
+                val recorder = recordHistory
+                if (recorder == null) {
+                    lastHistoryTop = playing.id
+                } else {
+                    historyWriteInFlight = true
+                    val trackId = playing.id
+                    var completed = false
+                    val completion: (Boolean) -> Unit = { ok ->
+                        if (!completed) {
+                            completed = true
+                            onHistoryWriteResult(ok, trackId)
+                        }
+                    }
+                    try {
+                        recorder.record(trackId, wallClockMs(), completion)
+                    } catch (_: Exception) {
+                        completion(false)
+                    }
+                }
+            }
         }
 
         // 5. Persist session using desktop's save policy (state change / seek
@@ -551,32 +589,97 @@ class PlaybackEngine(
                 snapshotNow.current != null &&
                 positionMs != lastSavedPositionMs)
         if (persist) {
-            persistSessionNow(nowMs)
+            requestSessionPersist(nowMs)
         }
         lastObserved = after
     }
 
-    /** Immediately writes the current queue/index/position to `session.json`. */
+    private fun requestSessionPersist(nowMs: Long) {
+        if (sessionWriter == null) return
+        if (sessionWriteInFlight) {
+            sessionWriteQueued = true
+            return
+        }
+        if (nextSessionRetryAtMs != 0L && nowMs < nextSessionRetryAtMs) return
+        persistSessionNow(nowMs)
+    }
+
+    /**
+     * Requests an asynchronous write of the current queue/index/position. The
+     * snapshot is immutable once captured; at most one write is in flight and
+     * newer requests are coalesced into one follow-up write after success.
+     * Save bookkeeping is only advanced by a successful write, so a failed
+     * write keeps the state dirty and retries after [SESSION_RETRY_DELAY_MS].
+     */
     fun persistSessionNow(nowMs: Long = clockMs()) {
+        val writer = sessionWriter ?: return
+        if (sessionWriteInFlight) {
+            sessionWriteQueued = true
+            return
+        }
         val session = SessionState(
             queue = queue.items,
             currentIndex = queue.currentIndex,
             positionMs = positionMs.coerceAtLeast(0L),
         )
-        try {
-            sessionWriter?.invoke(session)
-        } catch (_: Exception) {
-            // Persistence failures must never crash playback; next tick retries.
-            return
+        val seq = sessionMutationSeq
+        sessionWriteInFlight = true
+        var completed = false
+        val completion: (Boolean) -> Unit = { ok ->
+            if (!completed) {
+                completed = true
+                onSessionWriteResult(ok, session, seq, nowMs)
+            }
         }
-        lastSavedPositionMs = session.positionMs
-        lastSessionSaveMs = nowMs
-        sessionDirty = false
+        try {
+            writer.write(session, completion)
+        } catch (_: Exception) {
+            completion(false)
+        }
     }
 
-    /** Releases backend resources (called on service destroy). */
+    private fun onSessionWriteResult(ok: Boolean, written: SessionState, seq: Long, requestedAtMs: Long) {
+        sessionWriteInFlight = false
+        if (ok) {
+            lastSavedPositionMs = written.positionMs
+            lastSessionSaveMs = maxOf(requestedAtMs, clockMs())
+            nextSessionRetryAtMs = 0L
+            if (sessionMutationSeq == seq) {
+                sessionDirty = false
+                sessionWriteQueued = false
+            } else if (sessionWriteQueued) {
+                sessionWriteQueued = false
+                persistSessionNow()
+            }
+        } else {
+            nextSessionRetryAtMs = clockMs() + SESSION_RETRY_DELAY_MS
+            sessionWriteQueued = false
+        }
+    }
+
+    private fun onHistoryWriteResult(ok: Boolean, trackId: String) {
+        historyWriteInFlight = false
+        if (ok) {
+            lastHistoryTop = trackId
+            nextHistoryRetryAtMs = 0L
+        } else {
+            nextHistoryRetryAtMs = clockMs() + HISTORY_RETRY_DELAY_MS
+        }
+    }
+
+    /** Immutable snapshot of the session fields for the service-destroy final flush. */
+    fun currentSession(): SessionState = SessionState(
+        queue = queue.items,
+        currentIndex = queue.currentIndex,
+        positionMs = positionMs.coerceAtLeast(0L),
+    )
+
+    /**
+     * Releases backend resources (called on service destroy). The caller is
+     * responsible for flushing [currentSession] first; this method stops
+     * audio output and performs no disk I/O.
+     */
     fun release() {
-        persistSessionNow()
         backend.stop()
         backend.release()
     }
@@ -596,7 +699,7 @@ class PlaybackEngine(
         if (queue.nextForEnd() != null) {
             lastError = null
             interruption = null
-            sessionDirty = true
+            markSessionDirty()
             loadAndPlay(0L)
         } else {
             backend.stop()
@@ -643,7 +746,7 @@ class PlaybackEngine(
         positionMs = startAt
         lastError = seekError
         interruption = null
-        sessionDirty = true
+        markSessionDirty()
         generation += 1
     }
 
@@ -666,6 +769,8 @@ class PlaybackEngine(
     companion object {
         const val DEFAULT_VOLUME: Double = 0.8
         const val SESSION_SAVE_INTERVAL_MS: Long = 2_000L
+        const val SESSION_RETRY_DELAY_MS: Long = 1_000L
+        const val HISTORY_RETRY_DELAY_MS: Long = 1_000L
         const val POSITION_JUMP_MS: Long = 200L
         const val DUCK_FACTOR: Float = 0.2f
     }

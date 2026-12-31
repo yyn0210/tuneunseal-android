@@ -57,3 +57,23 @@ interface SessionStore {
     fun historyTop(): String?
     fun recordHistory(trackId: String, atMs: Long)
 }
+
+/**
+ * Asynchronous session write request handed to the engine's session writer.
+ * The writer must invoke [onResult] on the engine thread (main thread on
+ * Android) exactly once with `true` when the snapshot was durably written and
+ * `false` when the write failed; failures leave the engine free to retry on a
+ * later tick without blocking the state machine.
+ */
+fun interface SessionWriter {
+    fun write(session: SessionState, onResult: (Boolean) -> Unit)
+}
+
+/**
+ * Asynchronous history recorder. [onResult] reports success/failure on the
+ * engine thread; a failure never changes playback state and is retried with a
+ * throttle.
+ */
+fun interface HistoryRecorder {
+    fun record(trackId: String, atMs: Long, onResult: (Boolean) -> Unit)
+}

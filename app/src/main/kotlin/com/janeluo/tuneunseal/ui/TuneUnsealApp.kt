@@ -257,10 +257,15 @@ fun TuneUnsealApp(
     var batchCreateError by remember { mutableStateOf<String?>(null) }
 
     fun navigateTop(route: String) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        val plan = planTopLevelNavigation(route) { target ->
+            navController.popBackStack(target, inclusive = false)
+        }
+        if (plan == TopLevelNavPlan.NAVIGATE_CLEARING_CHILD_STACK) {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = false }
+                launchSingleTop = true
+                restoreState = false
+            }
         }
     }
 

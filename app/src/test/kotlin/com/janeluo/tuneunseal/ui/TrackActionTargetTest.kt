@@ -2,7 +2,9 @@ package com.janeluo.tuneunseal.ui
 
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackActionTargetTest {
@@ -38,5 +40,25 @@ class TrackActionTargetTest {
         assertNull(trackActionTargetFromSaved((null as TrackActionTarget?).toSaved()))
         // A saved string list without a track id cannot invent a playlist context.
         assertNull(trackActionTargetFromSaved(listOf("", "pl-9")))
+    }
+
+    @Test
+    fun player_more_target_keeps_play_actions_hidden_after_save_restore() {
+        val hidden = trackActionTarget(track("t1"), showPlayActions = false)
+        val restored = trackActionTargetFromSaved(hidden.toSaved())
+        assertEquals(hidden, restored)
+        assertFalse(restored!!.showPlayActions)
+
+        val shown = trackActionTarget(track("t1"))
+        assertEquals(shown, trackActionTargetFromSaved(shown.toSaved()))
+        assertTrue(trackActionTargetFromSaved(shown.toSaved())!!.showPlayActions)
+    }
+
+    @Test
+    fun legacy_two_slot_saved_target_defaults_to_showing_play_actions() {
+        val restored = trackActionTargetFromSaved(listOf("t1", "pl-1"))
+        assertEquals("t1", restored?.trackId)
+        assertEquals("pl-1", restored?.playlistId)
+        assertTrue(restored!!.showPlayActions)
     }
 }

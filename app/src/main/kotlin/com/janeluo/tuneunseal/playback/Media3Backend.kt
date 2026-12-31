@@ -50,6 +50,9 @@ class Media3Backend(
         val created = ExoPlayer.Builder(context)
             .setAudioAttributes(attrs, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(false)
+            // B8: local-playback wake mode uses the declared WAKE_LOCK
+            // permission so CPU/Wi-Fi wake locks stay scoped to local files.
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         created.addListener(listener)
         player = created

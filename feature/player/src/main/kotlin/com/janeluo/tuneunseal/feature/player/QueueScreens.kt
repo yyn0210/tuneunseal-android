@@ -118,12 +118,13 @@ fun QueueScreen(
                     )
                 },
                 actions = {
-                    TextButton(
-                        onClick = { confirmClear = true },
-                        enabled = snapshot.queue.isNotEmpty(),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(stringResource(R.string.action_clear_queue))
+                    if (snapshot.queue.isNotEmpty()) {
+                        TextButton(
+                            onClick = { confirmClear = true },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(R.string.action_clear_queue))
+                        }
                     }
                 },
             )

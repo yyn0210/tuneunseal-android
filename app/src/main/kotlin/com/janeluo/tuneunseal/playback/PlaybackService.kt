@@ -57,7 +57,14 @@ class PlaybackService : MediaSessionService() {
         addSession(session)
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        val allowed = PlaybackControllerAccess.isAllowed(
+            callerPackage = controllerInfo.packageName,
+            trusted = controllerInfo.isTrusted,
+            ownPackage = packageName,
+        )
+        return if (allowed) mediaSession else null
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_START_PLAYBACK) {
