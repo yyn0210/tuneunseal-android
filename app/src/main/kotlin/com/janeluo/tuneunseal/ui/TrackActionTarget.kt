@@ -8,10 +8,17 @@ import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
  * the track id with its optional playlist context in one saver-friendly
  * object, so rotation/recreation restores or drops both together and never
  * leaves a stale playlist id behind.
+ *
+ * [sourceTrackIds] is the visible list the sheet was opened from (used by the
+ * sheet's Play / Play next actions). It is deliberately runtime-only: after
+ * recreation the sheet falls back to a single-track queue instead of pushing a
+ * potentially large id list through saved instance state.
  */
 internal data class TrackActionTarget(
     val trackId: String,
     val playlistId: String? = null,
+    val sourceTrackIds: List<String> = emptyList(),
+    val showPlayActions: Boolean = true,
 ) {
     companion object {
         val Saver = listSaver<TrackActionTarget?, String>(
@@ -22,12 +29,27 @@ internal data class TrackActionTarget(
 }
 
 /** Opening the sheet from a non-playlist screen never carries playlist context. */
-internal fun trackActionTarget(track: TrackUiModel): TrackActionTarget =
-    TrackActionTarget(trackId = track.id, playlistId = null)
+internal fun trackActionTarget(
+    track: TrackUiModel,
+    sourceTrackIds: List<String> = emptyList(),
+    showPlayActions: Boolean = true,
+): TrackActionTarget = TrackActionTarget(
+    trackId = track.id,
+    playlistId = null,
+    sourceTrackIds = sourceTrackIds,
+    showPlayActions = showPlayActions,
+)
 
 /** Opening the sheet from playlist detail scopes removal to that playlist only. */
-internal fun playlistTrackActionTarget(playlistId: String, track: TrackUiModel): TrackActionTarget =
-    TrackActionTarget(trackId = track.id, playlistId = playlistId)
+internal fun playlistTrackActionTarget(
+    playlistId: String,
+    track: TrackUiModel,
+    sourceTrackIds: List<String> = emptyList(),
+): TrackActionTarget = TrackActionTarget(
+    trackId = track.id,
+    playlistId = playlistId,
+    sourceTrackIds = sourceTrackIds,
+)
 
 internal fun TrackActionTarget?.toSaved(): List<String> =
     if (this == null) emptyList() else listOf(trackId, playlistId.orEmpty())

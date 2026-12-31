@@ -1,0 +1,672 @@
+package com.janeluo.tuneunseal.playback
+
+import com.janeluo.tuneunseal.model.PlayMode
+import com.janeluo.tuneunseal.model.QueueItem
+import com.janeluo.tuneunseal.model.SessionState
+import com.janeluo.tuneunseal.model.sanitizePlaybackSpeed
+
+/** User-facing playback error categories; UI maps these to localized strings. */
+enum class PlaybackError {
+    MISSING_SOURCE,
+    UNSUPPORTED_FORMAT,
+    PERMISSION_DENIED,
+    LOAD_FAILED,
+    PLAYBACK_FAILED,
+    SEEK_FAILED,
+    UNKNOWN,
+}
+
+/** Why playback was paused by the system; UI shows a one-shot notice. */
+enum class PlaybackInterruption {
+    FOCUS_LOSS,
+    FOCUS_LOSS_TRANSIENT,
+    HEADPHONE_DISCONNECTED,
+    FOCUS_DENIED,
+}
+
+/**
+ * Audio output abstraction owned by [PlaybackEngine].
+ *
+ * Production uses Media3/ExoPlayer (`Media3Backend`); JVM tests substitute a
+ * deterministic fake. All methods are called on the engine's single thread
+ * (main thread on Android).
+ */
+interface PlaybackBackend {
+    /**
+     * Prepare [item] for playback without starting it. Returns an error when
+     * the source cannot be loaded synchronously; asynchronous Media3 errors
+     * are reported later through [consumeError].
+     */
+    fun load(item: QueueItem): PlaybackError?
+
+    fun play(): PlaybackError?
+
+    fun pause(): PlaybackError?
+
+    fun seekTo(positionMs: Long): PlaybackError?
+
+    fun stop(): PlaybackError?
+
+    /** Speed change must not reload or reset the current stream. */
+    fun setSpeed(speed: Double)
+
+    fun setVolume(volume: Float)
+
+    fun positionMs(): Long
+
+    fun durationMs(): Long
+
+    fun isPlaying(): Boolean
+
+    fun isBuffering(): Boolean = false
+
+    /** True once the current stream has reached its natural end. */
+    fun isFinished(): Boolean = false
+
+    /** One-shot async error from the player (e.g. ExoPlayer onPlayerError). */
+    fun consumeError(): PlaybackError? = null
+
+    fun release() {}
+}
+
+/**
+ * Pure playback state machine shared by the Media3 service and JVM tests.
+ *
+ * It owns the [PlayQueue], current playback status, speed, volume, sleep
+ * timer, session persistence throttle and history recording, and delegates
+ * actual audio output to [PlaybackBackend]. Semantics mirror desktop v0.6.1
+ * `crates/tuneunseal-player/src/engine.rs` (`EngineCore`) with Android
+ * differences documented in `docs/parity-differences.md`:
+ * - D5: speed changes preserve pitch (backend `PlaybackParameters(speed, 1f)`);
+ * - sleep timer, speed and DSP are runtime-only; `session.json` saves queue,
+ *   current index and position.
+ */
+class PlaybackEngine(
+    private val backend: PlaybackBackend,
+    mode: PlayMode = PlayMode.REPEAT_ALL,
+    seed: Long = DEFAULT_SHUFFLE_SEED,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val sessionWriter: ((SessionState) -> Unit)? = null,
+    private val recordHistory: ((String, Long) -> Unit)? = null,
+    initialHistoryTop: String? = null,
+    private val onEvent: (PlaybackEvent) -> Unit = {},
+) {
+    private val queue = PlayQueue(mode, seed)
+    private val sleepTimer = SleepTimer()
+
+    private var isPlaying = false
+    private var loaded = false
+    private var positionMs = 0L
+    private var durationMs = 0L
+    private var volume = DEFAULT_VOLUME.toFloat()
+    private var muted = false
+    private var ducked = false
+    private var speed = 1.0
+    private var lastError: PlaybackError? = null
+    private var interruption: PlaybackInterruption? = null
+
+    private var lastHistoryTop: String? = initialHistoryTop
+    private var generation = 0L
+    private var sessionDirty = false
+    private var lastSessionSaveMs = clockMs()
+    private var lastSavedPositionMs = 0L
+
+    /** Snapshot captured before the most recent tick, used for change detection. */
+    private var lastObserved: Observed = Observed()
+
+    init {
+        lastObserved = observe()
+    }
+
+    private data class Observed(
+        val currentId: String? = null,
+        val queueIndex: Int? = null,
+        val queueLen: Int = 0,
+        val isPlaying: Boolean = false,
+        val positionMs: Long = 0L,
+    )
+
+    private fun observe(): Observed = Observed(
+        currentId = queue.current?.id,
+        queueIndex = queue.currentIndex,
+        queueLen = queue.len,
+        isPlaying = isPlaying,
+        positionMs = positionMs,
+    )
+
+    // -----------------------------------------------------------------------
+    // Snapshot / queue read API
+    // -----------------------------------------------------------------------
+
+    fun snapshot(): PlaybackSnapshot = PlaybackSnapshot(
+        current = queue.current,
+        queue = queue.items,
+        queueIndex = queue.currentIndex,
+        queueLen = queue.len,
+        isPlaying = isPlaying,
+        isBuffering = loaded && isPlaying && backend.isBuffering(),
+        isLoaded = loaded,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        volume = volume,
+        muted = muted,
+        mode = queue.mode,
+        speed = speed,
+        sleepRemainingMs = sleepTimer.remainingMs,
+        sleepAfterCurrent = sleepTimer.afterCurrent,
+        lastError = lastError,
+        interruption = interruption,
+        generation = generation,
+    )
+
+    /** Read-only access for tests and parity assertions. */
+    internal fun queueState(): PlayQueue.QueueState = queue.copyState()
+
+    // -----------------------------------------------------------------------
+    // Queue loading / restore
+    // -----------------------------------------------------------------------
+
+    /** Replaces the queue and starts playing at [start]. */
+    fun playQueue(items: List<QueueItem>, start: Int = 0) {
+        queue.replace(items, start)
+        sleepTimer.setAfterCurrent(false)
+        lastError = null
+        interruption = null
+        sessionDirty = true
+        if (queue.current == null) {
+            val err = backend.stop()
+            setStoppedState()
+            durationMs = 0L
+            if (err != null) lastError = err
+            return
+        }
+        loadAndPlay(0L)
+    }
+
+    /**
+     * Restores a sanitized saved session without starting playback. Position is
+     * clamped to the item's duration; empty input clears the current item.
+     */
+    fun restore(session: SessionState) {
+        queue.replace(session.queue, session.currentIndex ?: 0)
+        backend.stop()
+        setStoppedState()
+        sleepTimer.setAfterCurrent(false)
+        lastError = null
+        interruption = null
+        val current = queue.current
+        if (current != null) {
+            durationMs = current.durationMs
+            positionMs = clampPosition(session.positionMs.coerceAtLeast(0L))
+        } else {
+            durationMs = 0L
+            positionMs = 0L
+        }
+        lastSavedPositionMs = positionMs
+        lastSessionSaveMs = clockMs()
+        sessionDirty = false
+        generation += 1
+        lastObserved = observe()
+    }
+
+    /**
+     * Appends [items] to the end of the queue without interrupting playback.
+     * When the queue is empty the first appended item becomes the stopped
+     * current item (never auto-played), mirroring the "play next" empty-queue
+     * rule for the "add tracks to queue" flow.
+     */
+    fun appendToQueue(items: List<QueueItem>) {
+        if (items.isEmpty()) return
+        if (queue.current == null) {
+            queue.replace(queue.items + items, 0)
+            backend.stop()
+            setStoppedState()
+            durationMs = queue.current?.durationMs ?: 0L
+            lastError = null
+            interruption = null
+        } else {
+            for (item in items) {
+                queue.insertAt(queue.len, item)
+            }
+        }
+        sessionDirty = true
+    }
+
+    /** Inserts [item] after the current item ("play next"). */
+    fun playNext(item: QueueItem) {
+        val hadCurrent = queue.current != null
+        val insertedIndex = queue.insertNext(item)
+        sessionDirty = true
+        if (!hadCurrent) {
+            // Empty queue: the item becomes the stopped current item, not started.
+            backend.stop()
+            setStoppedState()
+            durationMs = item.durationMs
+            lastError = null
+        } else {
+            // Keep playback untouched; only queue length/order changed.
+            if (insertedIndex <= (queue.currentIndex ?: 0)) {
+                // insertNext puts the item after current, so current index is stable.
+            }
+        }
+    }
+
+    /** Removes one queue item; removing the current item stops playback. */
+    fun removeFromQueue(index: Int) {
+        if (index >= queue.len) return
+        val wasCurrent = queue.currentIndex == index
+        queue.removeAt(index)
+        sessionDirty = true
+        if (wasCurrent) {
+            backend.stop()
+            setStoppedState()
+            sleepTimer.setAfterCurrent(false)
+            lastError = null
+            interruption = null
+            durationMs = queue.current?.durationMs ?: 0L
+        }
+    }
+
+    /** Removes all queue items, stops playback and clears every sleep timer. */
+    fun clearQueue() {
+        val err = backend.stop()
+        queue.clear()
+        setStoppedState()
+        durationMs = 0L
+        sleepTimer.clear()
+        lastError = null
+        interruption = null
+        sessionDirty = true
+        if (err != null) lastError = err
+    }
+
+    /** Switches to an explicit queue index and starts playing it. */
+    fun jumpTo(index: Int): Boolean {
+        val jumped = queue.jump(index)
+        if (jumped == null) return false
+        sleepTimer.setAfterCurrent(false)
+        lastError = null
+        interruption = null
+        sessionDirty = true
+        loadAndPlay(0L)
+        return true
+    }
+
+    /** Refresh display metadata for matching queue items (tag edits). */
+    fun updateTrackMetadata(id: String, title: String, artist: String, album: String): Boolean {
+        val changed = queue.updateMetadata(id, title, artist, album)
+        if (changed) sessionDirty = true
+        return changed
+    }
+
+    // -----------------------------------------------------------------------
+    // Playback control
+    // -----------------------------------------------------------------------
+
+    /** Toggles play/pause; a stopped current item resumes from its remembered position. */
+    fun togglePlayPause() {
+        if (isPlaying) pause() else play()
+    }
+
+    /** Starts/resumes playback of the current item; no-op without a current item or when already playing. */
+    fun play() {
+        if (queue.current == null || isPlaying) return
+        if (loaded) {
+            val err = backend.play()
+            if (err == null) {
+                isPlaying = true
+                lastError = null
+                interruption = null
+                sessionDirty = true
+            } else {
+                isPlaying = false
+                lastError = err
+            }
+        } else {
+            loadAndPlay(positionMs)
+        }
+    }
+
+    /** Pauses playback keeping the current position; no-op when not playing. */
+    fun pause() {
+        if (!isPlaying) return
+        val err = backend.pause()
+        if (err == null) {
+            isPlaying = false
+            positionMs = clampPosition(backend.positionMs())
+            interruption = null
+            sessionDirty = true
+        } else {
+            lastError = err
+        }
+    }
+
+    /** Retry loading the current item after an error. */
+    fun retry() {
+        if (queue.current == null) return
+        lastError = null
+        loadAndPlay(positionMs)
+    }
+
+    /** Manual next-track action, including "next" in repeat-one mode. */
+    fun next() {
+        if (queue.current == null) return
+        if (queue.nextManual() != null) {
+            sleepTimer.setAfterCurrent(false)
+            lastError = null
+            interruption = null
+            sessionDirty = true
+            loadAndPlay(0L)
+        }
+    }
+
+    /** Manual previous-track action. */
+    fun previous() {
+        if (queue.current == null) return
+        if (queue.previousManual() != null) {
+            sleepTimer.setAfterCurrent(false)
+            lastError = null
+            interruption = null
+            sessionDirty = true
+            loadAndPlay(0L)
+        }
+    }
+
+    /** Seeks, clamping to `0..=duration`; a stopped item only updates the pending position. */
+    fun seek(positionMs: Long) {
+        if (queue.current == null) return
+        val target = clampPosition(positionMs.coerceAtLeast(0L))
+        if (!loaded) {
+            this.positionMs = target
+            sessionDirty = true
+            return
+        }
+        val previous = this.positionMs
+        val err = backend.seekTo(target)
+        if (err == null) {
+            this.positionMs = target
+            sessionDirty = true
+        } else {
+            this.positionMs = previous
+            lastError = err
+        }
+    }
+
+    /** Changes the volume (clamped to 0..=1); muted output stays silent. */
+    fun setVolume(volume: Float) {
+        this.volume = if (volume.isFinite()) volume.coerceIn(0f, 1f) else 1f
+        backend.setVolume(effectiveVolume())
+    }
+
+    fun setMuted(muted: Boolean) {
+        this.muted = muted
+        backend.setVolume(effectiveVolume())
+    }
+
+    /**
+     * Temporary audio-focus ducking (can-duck): output drops to 20% of the
+     * user volume without changing the stored `volume`/`muted` values or the
+     * snapshot shown in the UI.
+     */
+    fun setDucked(ducked: Boolean) {
+        if (this.ducked == ducked) return
+        this.ducked = ducked
+        backend.setVolume(effectiveVolume())
+    }
+
+    /** Stops playback and clears the position; the current item is retained. */
+    fun stop() {
+        val err = backend.stop()
+        setStoppedState()
+        sessionDirty = true
+        interruption = null
+        if (err != null) lastError = err
+    }
+
+    /** Switches the play mode without changing the queue. */
+    fun setMode(mode: PlayMode) {
+        queue.setMode(mode)
+    }
+
+    /** Changes speed without reloading or resetting the stream (sanitized to presets). */
+    fun setSpeed(speed: Double) {
+        val safe = sanitizePlaybackSpeed(speed)
+        this.speed = safe
+        backend.setSpeed(safe)
+    }
+
+    // -----------------------------------------------------------------------
+    // Sleep timer
+    // -----------------------------------------------------------------------
+
+    fun setSleepCountdown(durationMs: Long, nowMs: Long = clockMs()) {
+        sleepTimer.setCountdown(durationMs, nowMs)
+    }
+
+    fun setSleepAfterCurrent(enabled: Boolean) {
+        sleepTimer.setAfterCurrent(enabled)
+    }
+
+    fun clearSleepTimer() {
+        sleepTimer.clear()
+    }
+
+    /** Called by the service when audio focus is lost or headphones disconnect. */
+    fun onInterruption(reason: PlaybackInterruption) {
+        if (isPlaying) {
+            val err = backend.pause()
+            if (err == null) {
+                isPlaying = false
+                positionMs = clampPosition(backend.positionMs())
+            } else {
+                lastError = err
+            }
+        }
+        interruption = reason
+    }
+
+    fun clearInterruption() {
+        interruption = null
+    }
+
+    /** Clears the cached history top after the user clears play history. */
+    fun onHistoryCleared() {
+        lastHistoryTop = null
+    }
+
+    // -----------------------------------------------------------------------
+    // Tick loop (called ~10x/second by the service, and deterministically in tests)
+    // -----------------------------------------------------------------------
+
+    fun tick() = tickAt(clockMs())
+
+    fun tickAt(nowMs: Long) {
+        val before = lastObserved
+
+        // 1. Sleep countdown expiry pauses playback and keeps the position.
+        if (sleepTimer.onTick(nowMs)) {
+            if (isPlaying) {
+                val err = backend.pause()
+                if (err == null) {
+                    isPlaying = false
+                    positionMs = clampPosition(backend.positionMs())
+                } else {
+                    lastError = err
+                }
+            }
+            onEvent(PlaybackEvent.SLEEP_COUNTDOWN_EXPIRED)
+        }
+
+        // 2. Surface asynchronous backend errors without crashing.
+        backend.consumeError()?.let { err ->
+            lastError = err
+            backend.stop()
+            isPlaying = false
+            loaded = false
+            positionMs = 0L
+        }
+
+        // 3. Sync position / duration / buffering and handle natural track end.
+        val current = queue.current
+        if (current != null && loaded && isPlaying) {
+            val backendDuration = backend.durationMs()
+            if (backendDuration > 0L && durationMs <= 0L) {
+                durationMs = backendDuration
+            }
+            if (backend.isFinished()) {
+                handleNaturalEnd()
+            } else {
+                positionMs = clampPosition(backend.positionMs())
+            }
+        }
+
+        // 4. Record real playback history (skip source-labeled remote items).
+        val playing = queue.current
+        if (isPlaying && playing != null && playing.sourceLabel == null && lastHistoryTop != playing.id) {
+            recordHistory?.invoke(playing.id, nowMs)
+            lastHistoryTop = playing.id
+        }
+
+        // 5. Persist session using desktop's save policy (state change / seek
+        // jump / dirty queue / 2s throttle while playing / immediate when paused).
+        val after = observe()
+        val currentChanged = before.currentId != after.currentId
+        val positionJump = before.currentId == after.currentId &&
+            after.isPlaying &&
+            kotlin.math.abs(after.positionMs - before.positionMs) > POSITION_JUMP_MS
+        val stateChanged = currentChanged ||
+            before.queueIndex != after.queueIndex ||
+            before.queueLen != after.queueLen ||
+            before.isPlaying != after.isPlaying
+        val queueReady = queue.len == after.queueLen &&
+            (queue.isEmpty || queue.currentIndex != null)
+        val snapshotNow = snapshot()
+        val persist = stateChanged ||
+            positionJump ||
+            (sessionDirty && queueReady) ||
+            (snapshotNow.isPlaying &&
+                nowMs - lastSessionSaveMs >= SESSION_SAVE_INTERVAL_MS &&
+                positionMs != lastSavedPositionMs) ||
+            (!snapshotNow.isPlaying &&
+                snapshotNow.current != null &&
+                positionMs != lastSavedPositionMs)
+        if (persist) {
+            persistSessionNow(nowMs)
+        }
+        lastObserved = after
+    }
+
+    /** Immediately writes the current queue/index/position to `session.json`. */
+    fun persistSessionNow(nowMs: Long = clockMs()) {
+        val session = SessionState(
+            queue = queue.items,
+            currentIndex = queue.currentIndex,
+            positionMs = positionMs.coerceAtLeast(0L),
+        )
+        try {
+            sessionWriter?.invoke(session)
+        } catch (_: Exception) {
+            // Persistence failures must never crash playback; next tick retries.
+            return
+        }
+        lastSavedPositionMs = session.positionMs
+        lastSessionSaveMs = nowMs
+        sessionDirty = false
+    }
+
+    /** Releases backend resources (called on service destroy). */
+    fun release() {
+        persistSessionNow()
+        backend.stop()
+        backend.release()
+    }
+
+    // -----------------------------------------------------------------------
+    // Internals
+    // -----------------------------------------------------------------------
+
+    private fun handleNaturalEnd() {
+        if (sleepTimer.afterCurrent) {
+            sleepTimer.setAfterCurrent(false)
+            backend.stop()
+            setStoppedState()
+            onEvent(PlaybackEvent.SLEEP_AFTER_CURRENT_STOPPED)
+            return
+        }
+        if (queue.nextForEnd() != null) {
+            lastError = null
+            interruption = null
+            sessionDirty = true
+            loadAndPlay(0L)
+        } else {
+            backend.stop()
+            setStoppedState()
+        }
+    }
+
+    private fun loadAndPlay(startAtMs: Long) {
+        val item = queue.current
+        if (item == null) {
+            setStoppedState()
+            return
+        }
+        val loadErr = backend.load(item)
+        if (loadErr != null) {
+            backend.stop()
+            setStoppedState()
+            durationMs = item.durationMs
+            lastError = loadErr
+            return
+        }
+        val actualDuration = backend.durationMs()
+        durationMs = if (actualDuration > 0L) actualDuration else item.durationMs
+        var startAt = clampPosition(startAtMs)
+        var seekError: PlaybackError? = null
+        if (startAt > 0L) {
+            val err = backend.seekTo(startAt)
+            if (err != null) {
+                seekError = err
+                startAt = 0L
+            }
+        }
+        backend.setVolume(effectiveVolume())
+        backend.setSpeed(speed)
+        val playErr = backend.play()
+        if (playErr != null) {
+            backend.stop()
+            setStoppedState()
+            lastError = playErr
+            return
+        }
+        loaded = true
+        isPlaying = true
+        positionMs = startAt
+        lastError = seekError
+        interruption = null
+        sessionDirty = true
+        generation += 1
+    }
+
+    private fun setStoppedState() {
+        isPlaying = false
+        loaded = false
+        positionMs = 0L
+        generation += 1
+    }
+
+    private fun clampPosition(positionMs: Long): Long =
+        if (durationMs <= 0L) positionMs else positionMs.coerceIn(0L, durationMs)
+
+    private fun effectiveVolume(): Float = when {
+        muted -> 0f
+        ducked -> volume * DUCK_FACTOR
+        else -> volume
+    }
+
+    companion object {
+        const val DEFAULT_VOLUME: Double = 0.8
+        const val SESSION_SAVE_INTERVAL_MS: Long = 2_000L
+        const val POSITION_JUMP_MS: Long = 200L
+        const val DUCK_FACTOR: Float = 0.2f
+    }
+}

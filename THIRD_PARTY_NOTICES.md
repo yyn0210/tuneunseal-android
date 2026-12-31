@@ -10,7 +10,7 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 
 | License | Components |
 | --- | ---: |
-| Apache-2.0 | 127 |
+| Apache-2.0 | 140 |
 
 ## Components
 
@@ -75,6 +75,7 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `androidx.documentfile:documentfile` | 1.0.0 | Apache-2.0 |
 | `androidx.dynamicanimation:dynamicanimation` | 1.0.0 | Apache-2.0 |
 | `androidx.emoji2:emoji2` | 1.4.0 | Apache-2.0 |
+| `androidx.exifinterface:exifinterface` | 1.3.6 | Apache-2.0 |
 | `androidx.graphics:graphics-path` | 1.0.1 | Apache-2.0 |
 | `androidx.interpolator:interpolator` | 1.0.0 | Apache-2.0 |
 | `androidx.legacy:legacy-support-core-utils` | 1.0.0 | Apache-2.0 |
@@ -100,6 +101,15 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `androidx.lifecycle:lifecycle-viewmodel-savedstate-android` | 2.9.4 | Apache-2.0 |
 | `androidx.loader:loader` | 1.0.0 | Apache-2.0 |
 | `androidx.localbroadcastmanager:localbroadcastmanager` | 1.0.0 | Apache-2.0 |
+| `androidx.media:media` | 1.7.0 | Apache-2.0 |
+| `androidx.media3:media3-common` | 1.8.0 | Apache-2.0 |
+| `androidx.media3:media3-container` | 1.8.0 | Apache-2.0 |
+| `androidx.media3:media3-database` | 1.8.0 | Apache-2.0 |
+| `androidx.media3:media3-datasource` | 1.8.0 | Apache-2.0 |
+| `androidx.media3:media3-decoder` | 1.8.0 | Apache-2.0 |
+| `androidx.media3:media3-exoplayer` | 1.8.0 | Apache-2.0 |
+| `androidx.media3:media3-extractor` | 1.8.0 | Apache-2.0 |
+| `androidx.media3:media3-session` | 1.8.0 | Apache-2.0 |
 | `androidx.navigation:navigation-common` | 2.9.8 | Apache-2.0 |
 | `androidx.navigation:navigation-common-android` | 2.9.8 | Apache-2.0 |
 | `androidx.navigation:navigation-compose` | 2.9.8 | Apache-2.0 |
@@ -128,15 +138,18 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `com.dylibso.chicory:runtime` | 1.7.5 | Apache-2.0 |
 | `com.dylibso.chicory:wasi` | 1.7.5 | Apache-2.0 |
 | `com.dylibso.chicory:wasm` | 1.7.5 | Apache-2.0 |
-| `com.google.guava:listenablefuture` | 1.0 | Apache-2.0 |
+| `com.google.guava:failureaccess` | 1.0.2 | Apache-2.0 |
+| `com.google.guava:guava` | 33.3.1-android | Apache-2.0 |
+| `com.google.guava:listenablefuture` | 9999.0-empty-to-avoid-conflict-with-guava | Apache-2.0 |
 | `org.jetbrains:annotations` | 13.0 | Apache-2.0 |
 | `org.jetbrains:annotations` | 23.0.0 | Apache-2.0 |
+| `org.jetbrains.kotlin:kotlin-bom` | 1.8.0 | Apache-2.0 |
 | `org.jetbrains.kotlin:kotlin-stdlib` | 2.2.21 | Apache-2.0 |
 | `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.2.21 | Apache-2.0 |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.9.0 | Apache-2.0 |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.9.0 | Apache-2.0 |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.9.0 | Apache-2.0 |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm` | 1.9.0 | Apache-2.0 |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.10.2 | Apache-2.0 |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.10.2 | Apache-2.0 |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.10.2 | Apache-2.0 |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm` | 1.10.2 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-serialization-bom` | 1.9.0 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-serialization-core` | 1.9.0 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-serialization-core-jvm` | 1.9.0 | Apache-2.0 |

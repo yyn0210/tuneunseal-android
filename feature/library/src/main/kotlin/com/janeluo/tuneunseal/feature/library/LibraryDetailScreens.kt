@@ -157,7 +157,8 @@ fun AlbumDetailScreen(
     onBack: () -> Unit,
     onSearch: () -> Unit,
     onRetry: () -> Unit,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onSelectionActiveChange: (Boolean) -> Unit,
@@ -261,7 +262,7 @@ fun AlbumDetailScreen(
                         index = index + 1,
                         selected = if (selection.isActive) selection.isSelected(track.id) else null,
                         onClick = {
-                            if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
+                            if (selection.isActive) selection.toggle(track.id) else onPlayTrack(tracks, track)
                         },
                         onLongClick = {
                             if (selection.isActive) selection.toggle(track.id) else {
@@ -269,7 +270,7 @@ fun AlbumDetailScreen(
                                 selection.toggle(track.id)
                             }
                         },
-                        onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
+                        onMore = if (selection.isActive) null else ({ onOpenTrack(track, tracks) }),
                     )
                 }
             }
@@ -287,7 +288,8 @@ fun ArtistDetailScreen(
     onSearch: () -> Unit,
     onRetry: () -> Unit,
     onOpenAlbum: (String) -> Unit,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onSelectionActiveChange: (Boolean) -> Unit,
@@ -409,7 +411,7 @@ fun ArtistDetailScreen(
                             track = track,
                             selected = if (selection.isActive) selection.isSelected(track.id) else null,
                             onClick = {
-                                if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
+                                if (selection.isActive) selection.toggle(track.id) else onPlayTrack(tracks, track)
                             },
                             onLongClick = {
                                 if (selection.isActive) selection.toggle(track.id) else {
@@ -417,7 +419,7 @@ fun ArtistDetailScreen(
                                     selection.toggle(track.id)
                                 }
                             },
-                            onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
+                            onMore = if (selection.isActive) null else ({ onOpenTrack(track, tracks) }),
                         )
                     }
                 }
@@ -435,7 +437,8 @@ fun RecentScreen(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onOpenLibrary: () -> Unit,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onClearHistory: () -> Unit,
@@ -531,7 +534,7 @@ fun RecentScreen(
                                 track = track,
                                 selected = if (selection.isActive) selection.isSelected(track.id) else null,
                                 onClick = {
-                                    if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
+                                    if (selection.isActive) selection.toggle(track.id) else onPlayTrack(tracks, track)
                                 },
                                 onLongClick = {
                                     if (selection.isActive) selection.toggle(track.id) else {
@@ -539,7 +542,7 @@ fun RecentScreen(
                                         selection.toggle(track.id)
                                     }
                                 },
-                                onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
+                                onMore = if (selection.isActive) null else ({ onOpenTrack(track, tracks) }),
                             )
                         }
                     }
@@ -558,7 +561,8 @@ fun FavoritesScreen(
     onSearch: () -> Unit,
     onRetry: () -> Unit,
     onOpenLibrary: () -> Unit,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onSelectionActiveChange: (Boolean) -> Unit,
@@ -631,7 +635,7 @@ fun FavoritesScreen(
                             track = track,
                             selected = if (selection.isActive) selection.isSelected(track.id) else null,
                             onClick = {
-                                if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
+                                if (selection.isActive) selection.toggle(track.id) else onPlayTrack(tracks, track)
                             },
                             onLongClick = {
                                 if (selection.isActive) selection.toggle(track.id) else {
@@ -639,7 +643,7 @@ fun FavoritesScreen(
                                     selection.toggle(track.id)
                                 }
                             },
-                            onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
+                            onMore = if (selection.isActive) null else ({ onOpenTrack(track, tracks) }),
                         )
                     }
                 }

@@ -53,6 +53,8 @@ interface LibraryGateway {
     suspend fun clearHistory()
     suspend fun inspectTrack(trackId: String): TrackInspection?
     suspend fun editTags(trackId: String, edit: TrackTagEdit): TagEditResult
+    /** Clears cached files only; returns how many files were removed. */
+    suspend fun clearCache(): Int = 0
     /** Release background resources (called from ViewModel.onCleared). */
     fun close() {}
 }
@@ -176,6 +178,8 @@ class AndroidLibraryGateway(context: Context) : LibraryGateway {
 
     override suspend fun editTags(trackId: String, edit: TrackTagEdit): TagEditResult =
         await(manager.editTrackTags(trackId, edit))
+
+    override suspend fun clearCache(): Int = withContext(Dispatchers.IO) { store.clearCache() }
 
     override fun close() {
         manager.close()

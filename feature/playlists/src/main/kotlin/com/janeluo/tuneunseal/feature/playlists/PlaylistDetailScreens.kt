@@ -92,7 +92,8 @@ fun PlaylistDetailScreen(
     onDeletePlaylist: (String) -> Unit,
     onExportM3u: () -> Unit,
     onAddTracks: () -> Unit,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onRemoveTracks: (List<String>) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
@@ -393,7 +394,7 @@ fun PlaylistDetailScreen(
                             index = index + 1,
                             selected = if (selection.isActive) selection.isSelected(track.id) else null,
                             onClick = {
-                                if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
+                                if (selection.isActive) selection.toggle(track.id) else onPlayTrack(tracks, track)
                             },
                             onLongClick = {
                                 if (selection.isActive) {
@@ -402,7 +403,7 @@ fun PlaylistDetailScreen(
                                     selection.toggle(track.id)
                                 }
                             },
-                            onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
+                            onMore = if (selection.isActive) null else ({ onOpenTrack(track, tracks) }),
                         )
                     }
                 }

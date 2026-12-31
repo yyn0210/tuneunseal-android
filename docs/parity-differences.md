@@ -196,3 +196,125 @@ in `TestSupport.kt` (no real media or private paths).
 - No support for “custom JSON audio sources” (removed on desktop in v0.6.0 too).
 - No WebView/HTML plugin UI: plugin UI remains declarative as defined by the desktop plugin spec.
 - No auto-install of updates before APK signing verification is in place.
+
+## M2 playback core, Media3 engine and playback UI shell
+
+Design baseline: `docs/m2-design-spec.md`. Pure logic lives in `core:playback` (no Android imports);
+the app layer lives in `app/playback` (Media3/ExoPlayer + `MediaSessionService`); shared Compose
+playback components live in `core:designsystem`; Player/Queue are in `feature:player`; Settings is in
+`feature:settings`.
+
+### Playback semantics (desktop v0.6.1 `tuneunseal-core` / `tuneunseal-player` parity)
+
+| Area | Desktop v0.6.1 | Android M2 | Notes |
+| --- | --- | --- | --- |
+| Queue model | `PlayQueue` with sequential / repeat-all / repeat-one / shuffle, shuffle history, jump validation, insert-next, remove-at | Exact port in `core/playback/PlayQueue.kt`; same index rules, wrap/stop behavior and structural-edit reset of shuffle history | 18 JVM tests incl. all 10 desktop `queue.rs` tests (below) |
+| Shuffle order | `rand` shuffle with fresh entropy | Fisher-Yates with an injectable seed (`PlayQueue` constructor); app passes a random seed per shuffle session | Semantics (no immediate repeat, history on previous, deterministic for same seed) match; exact permutation sequence is not bit-identical to desktop |
+| Play modes | `PlayMode` persisted in `settings.json` (`play_mode`) | Same field and enum names; `PlaybackController` persists on `setMode`/`cycleMode`; UI single-button cycle with icon + label + `stateDescription` | — |
+| Speed (D5) | `playback_speed` in settings; changes playback speed **and pitch** (resampling-style) | Key `playback_speed`; values `0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0` (`PLAYBACK_SPEEDS`); invalid/non-finite/out-of-range sanitized to `1.0`; ExoPlayer `PlaybackParameters(speed, pitch = 1.0f)` **preserves pitch** | **Deliberate D5 difference** (Android audio quality); recorded here, speed value itself stays desktop-compatible |
+| Stop / media stop | Stop clears position, keeps queue and current item | `PlaybackEngine.stop()` + `PlaybackController.stop()` (notification Stop action, `KEYCODE_MEDIA_STOP`); verified on emulator: MediaSession state `NONE(0)`, position `0`, metadata/current retained | UI play button resumes from 0 |
+| Sleep timer | Runtime-only (not persisted); 15/30/60 min countdown, end-of-current-track, off; countdown continues while paused; expiry pauses and keeps position; end-of-current stops without advancing; manual skip cancels after-current but keeps countdown; clear queue cancels all | Exact port in `SleepTimer` + `PlaybackEngine`; injectable clock/scheduler; controller tick loop runs while playing **or** while a countdown is active so the mm:ss remaining label refreshes live even when paused; expiry emits `SLEEP_COUNTDOWN_EXPIRED`, after-current emits `SLEEP_AFTER_CURRENT_STOPPED` (localized notice) | Emulator verified end-of-current stop (current retained paused at 0, queue kept); hour-long expiry covered by JVM tests |
+| Session restore | `session.json` (`queue[]`, `current_index`, `position_ms`); restore missing sources cleanup, index/position clamp, paused | `AndroidSessionStore` reuses `JsonStore`/`Store` and the exact desktop JSON schema; missing sources removed via injectable source-existence check (SAF aware), index/position clamped, restored **paused** without starting the backend; corrupt session backed up as `.corrupt` and restored as empty queue | 2 s throttle while playing, immediate save on pause/stop/queue edit/seek/release; emulator force-stop + relaunch restored paused MiniPlayer with current item and queue |
+| History | Real playback updates `history.json` (deduped top) | `PlaybackController` records via the same `Store.recordHistory` as M1 (`history.json` + Android extension `history_times.json`); restore, queue append and errors do not add history; remote `source_label` items skipped | Emulator: history file updated from real playback; Home "Recently played" count changed from 0 to 8 |
+| Errors | Engine errors surfaced to UI | `PlaybackError` enum (`MISSING_SOURCE`, `UNSUPPORTED_FORMAT`, `PERMISSION_DENIED`, `LOAD_FAILED`, `PLAYBACK_FAILED`, `SEEK_FAILED`, `UNKNOWN`) mapped from ExoPlayer `PlaybackException`/URI probe to localized error cards with Retry (and Remove from queue in player) | No crash on unsupported/missing sources; AIFF error card verified on emulator |
+| Audio focus / noisy | Desktop owns audio device directly | `AudioFocusPolicy` (pure) + `PlaybackController`: GAIN requests focus; LOSS pauses and abandons; LOSS_TRANSIENT pauses and resumes on gain **only if the user did not pause**; CAN_DUCK lowers effective output to 20% (`DUCK_FACTOR`) and restores; `ACTION_AUDIO_BECOMING_NOISY` pauses with a dismissible notice; user play clears the notice | JVM tests cover all policy decisions, duck factor and interruption notice; real focus takeover / headphone unplug not self-driven on the emulator |
+| Queue edits | play next inserts after current (empty queue becomes sole stopped current); remove current stops and adjusts index; clear resets | Same; `appendToQueue` (Add tracks page) appends to the end without auto-play and never starts playback; empty queue becomes sole stopped current | Emulator verified Add tracks append (7→9), item removal, clear-queue confirm, empty state with Go to local music |
+
+### Desktop test scenario parity (M2)
+
+#### `tuneunseal-core/src/queue.rs` (10/10 ported)
+
+| Desktop v0.6.1 test | Android coverage |
+| --- | --- |
+| `sequential_stops_at_end` | `PlayQueueTest.sequential_stops_at_end` |
+| `repeat_all_wraps` | `PlayQueueTest.repeat_all_wraps` |
+| `repeat_one_replays_current` | `PlayQueueTest.repeat_one_replays_current` |
+| `shuffle_never_repeats_current_immediately` | `PlayQueueTest.shuffle_never_repeats_current_immediately` |
+| `shuffle_previous_uses_history` | `PlayQueueTest.shuffle_previous_uses_history` |
+| `previous_wraps_for_repeat_all` | `PlayQueueTest.previous_wraps_for_repeat_all` |
+| `jump_and_replace_validation` | `PlayQueueTest.jump_and_replace_validation` |
+| `insert_next_after_current_and_on_empty_queue` | `PlayQueueTest.insert_next_after_current_and_on_empty_queue` |
+| `remove_at_adjusts_current_index` | `PlayQueueTest.remove_at_adjusts_current_index` |
+| `remove_middle_preserves_current_and_clear_resets` | `PlayQueueTest.remove_middle_preserves_current_and_clear_resets` |
+
+Extra Android `PlayQueueTest` cases: `structural_edits_and_mode_change_clear_shuffle_history`,
+`insert_at_shifts_current_and_clamps_index`, `insert_next_allows_duplicates_and_keeps_current`,
+`insert_next_without_current_appends_without_selecting`, `remove_current_picks_previous_when_removing_last_item`,
+`update_metadata_updates_all_matching_items`, `shuffle_order_is_deterministic_for_same_seed`,
+`previous_in_shuffle_with_single_item_returns_current`.
+
+#### `tuneunseal-player/tests/engine_parity_tests.rs`
+
+| Desktop v0.6.1 test | Android coverage | Notes |
+| --- | --- | --- |
+| `speed_updates_snapshot_output_and_sanitizes` | `PlaybackEngineTest.speed_updates_snapshot_output_and_sanitizes`, `set_speed_does_not_reset_and_next_track_keeps_speed` | Pitch behavior differs per D5 |
+| `sleep_countdown_pauses_at_deadline_and_clears` | `PlaybackEngineTest.sleep_countdown_pauses_at_deadline_and_clears`, `sleep_timer_counts_down_while_paused`, `SleepTimerTest.*` | — |
+| `sleep_after_current_stops_without_advancing` | `PlaybackEngineTest.sleep_after_current_stops_without_advancing` | — |
+| `manual_track_change_clears_after_current_but_keeps_countdown` | `PlaybackEngineTest.sleep_after_current_survives_tick_until_natural_end_and_cancels_on_manual_change`, `clear_sleep_timer_cancels_both_modes` | — |
+| `play_next_inserts_after_current_and_starts_empty_queue_paused` | `PlaybackEngineTest.play_next_keeps_current_and_empty_queue_becomes_sole_current_without_playing` | — |
+| `remove_from_queue_handles_current_and_other_items` | `PlaybackEngineTest.remove_from_queue_stops_when_current_removed_and_selects_successor_then_previous` | — |
+| `remove_out_of_bounds_and_clear_queue_reset_state` | `PlaybackEngineTest.empty_and_invalid_queue_replacements_stop_cleanly`, `PlayQueueTest.*`, `PlaybackEngineTest.remove_from_queue_*` | — |
+| `dsp_source_media_clock_tracks_media_time_across_seek_and_speed_changes` | Not in M2 | DSP/media clock pipeline is M3 |
+| `dsp_source_spans_allow_mid_track_speed_changes_in_mixer` | Not in M2 | DSP mixer is M3 |
+| — | Extra Android engine tests: seek clamp/failure restore, volume clamp/mute, stop keeps current, failed load/retry, async backend error, restore cleanup/paused/no-autoplay, corrupt session, 2 s throttled save, history recording/dedupe/remote skip, persisted schema fields, metadata update, release persists session, audio focus/duck/interruption/sleep events | — |
+
+### D4 audio format matrix (measured, not claimed)
+
+Measured on the isolated API 34 test emulator (`sdk_gphone64_x86_64`, x86_64) with a temporary
+instrumented harness that loaded 1-second synthetic 440 Hz tones through `Media3Backend` +
+`PlaybackEngine` (volume 0, real ExoPlayer pipeline). The harness and binary fixtures are **not
+committed** because `tools/sensitive_scan.py` rejects non-allowlisted binary audio files; the raw report
+is attached to the PRODUCT-153 validation comment.
+
+| Format | Fixture | Result | Notes |
+| --- | --- | --- | --- |
+| MP3 | `sample.mp3` (libmp3lame 96k) | **PASS** | duration 1000 ms, advanced past 300 ms |
+| FLAC | `sample.flac` | **PASS** | built-in Media3 FLAC decoder |
+| WAV | `sample.wav` (PCM s16le) | **PASS** | — |
+| OGG Vorbis | `sample.ogg` | **PASS** | — |
+| AAC (M4A) | `sample.m4a` | **PASS** | platform AAC decoder |
+| AAC (MP4) | `sample.mp4` | **PASS** | platform AAC decoder |
+| AIFF | `sample.aiff` (PCM s16be) | **UNSUPPORTED_FORMAT** | Media3 1.8.0 reports unsupported container/decoder; app maps to localized "Unsupported format" error card; no crash |
+| ALAC (M4A) | `sample.m4a_alac.m4a` | **PASS** | ExoPlayer MP4/ALAC extractor + decoder available on API 34 |
+
+Decision D4 follow-up: **no FFmpeg/FFmpeg extension was added** (no APK size increase, no LGPL/GPL
+license surface change; `media3` 1.8.0 is Apache-2.0 and already listed in `THIRD_PARTY_NOTICES.md`).
+AIFF is unsupported on the measured emulator; if AIFF support is required, a human decision is needed
+between accepting the limitation (localized error + skip) or adopting a decoder extension with its
+size/license impact. On the emulator, unsupported AIFF was also verified end-to-end in the Library
+list → Player error card.
+
+### System integration and Android-specific behavior
+
+| Area | Android M2 implementation | Evidence / notes |
+| --- | --- | --- |
+| Permissions | Manifest declares only `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `WAKE_LOCK`; no network/storage/record permissions; SAF URIs only | No new runtime permissions besides POST_NOTIFICATIONS |
+| Foreground service | `PlaybackService : MediaSessionService` (`foregroundServiceType="mediaPlayback"`, exported with `androidx.media3.session.MediaSessionService` intent filter); starts foreground via `ServiceCompat.startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)` with a minimal notification before `onUpdateNotification` to satisfy the 5 s window; `onStartCommand` handles `ACTION_START_PLAYBACK`; stops/releases cleanly in `onDestroy` while persisting session and restoring paused | Emulator `dumpsys activity services`: `isForeground=true foregroundId=1001 types=00000002 foregroundNoti=Notification(channel=tuneunseal_playback ... actions=4)` |
+| MediaSession / notification / lockscreen | `EnginePlayer : SimpleBasePlayer` wraps the engine; `TuneUnsealNotificationProvider` subclasses `DefaultMediaNotificationProvider` with channel `tuneunseal_playback`, custom `ic_stat_tuneunseal` small icon, notification id 1001, default prev/play-pause/next plus explicit localized **Stop** button; metadata title/artist, progress, foreground visibility public | Emulator `dumpsys notification`: title `夜航星 (MP3)`, text `测试歌手`, actions `Seek to previous item`, `Pause`, `Seek to next item`, `Stop`; session `tag=androidx.media3.session.id.TuneUnseal` |
+| Media keys | `KEYCODE_MEDIA_NEXT`, `KEYCODE_MEDIA_PLAY_PAUSE`, `KEYCODE_MEDIA_STOP` routed through the MediaSession ↔ EnginePlayer ↔ engine | Emulator verified: next → `晨雾 (FLAC)` PLAYING at speed 1.5; play/pause → PAUSED; play/pause → PLAYING; stop → state `NONE(0)`, position 0, metadata retained, UI paused, queue retained, history updated |
+| Notification permission (Android 13+) | Requested once on the first user play attempt; flag stored in SharedPreferences; denial is non-blocking (playback continues; FGS still runs; Settings shows "Not allowed" + Open notification settings); system settings grant later does not re-prompt | Emulator denied on first play → playback/FGS/miniplayer worked; settings showed Not allowed + Open notification settings; after `pm grant` notification appeared; no second prompt observed on later plays |
+| Audio focus & becoming noisy | Separate `AudioFocusRequest` (usage MEDIA, content MUSIC, `handleAudioFocus=false` on ExoPlayer) managed by `PlaybackController`; `AudioFocusPolicy` decisions as above; noisy receiver registered at controller init, unregistered in `onServiceDestroyed` | JVM policy tests; emulator did not produce real focus contention/unplug events |
+| UI shell / nav | `TopDestination` = Home / Library / Settings (slot order of the 5-item target preserved; Online Search and Plugins are not rendered until M4/M5, no placeholder routes/buttons); NavigationBar <600dp, NavigationRail ≥600dp; this is an Android M2 deviation from desktop's sidebar-only desktop layout, intentionally scoped by the M2 spec | Emulator verified bottom nav (Home/Library/Settings) at 411dp and NavigationRail at 800dp |
+| Playlists entry | Home quick card + Library top-bar playlist icon left of search (`contentDescription` playlists) | Emulator: Home "Playlists 1 playlists" card; Library top bar Playlists icon |
+| MiniPlayerBar | 64dp min (`heightIn`), 1dp `outlineVariant` divider, 44dp cover, title/subtitle (max 2 lines; buffering "Buffering…", paused "Paused"), play/pause + next 48dp targets, 2dp non-animated progress bar, non-button click opens player; hidden on player/queue/multiselect and when no current + empty queue; sits above nav / above taskbar on wide; Snackbar above it | Emulator verified on Library/Home, hidden on Player/Queue, restored paused after process death, and lifted above the large-screen taskbar after the wide-layout inset fix |
+| Player page | Cover `min(width-64dp, 320dp)` 16dp radius, title max 2 lines, artist · album with localized unknown labels, favorite toggle; seek preview while dragging + commit on release (disabled duration ≤0); buffering indeterminate indicator; prev/play-pause 56dp/next; 4-mode cycle with icon+label+stateDescription; speed 0.5–2.0 7 steps; sleep timer 15/30/60/end-of-current/off with live mm:ss remaining; queue entry with count; more sheet (Edit tags with unsupported-format note, Add to playlist, Add to favorites, Details; no Play/Play Next from player and no lyrics button until M3); error/missing/unsupported states with retry/remove; interruption and sleep notices; wide ≥600dp two-column | Emulator captured normal playing (0:01/0:05), paused, ALAC, AIFF unsupported error card, speed sheet, 1.5x, Repeat one cycle, sleep sheet, end-of-current stop, more sheet, 2.0x font scale, 800dp two-column |
+| Queue page | Route `queue`; title with count; Clear queue with confirm dialog ("Clear queue?" / files not deleted; disabled when empty); current summary card; Add tracks append page; LazyColumn rows with `primaryContainer` highlight + play icon + `stateDescription` for current; row click jumps and plays from 0; per-item sheet Play next / Remove from queue; no drag reorder; empty state + Go to local music | Emulator verified queue list, current card, highlight/playing state in UI dump, Play next/Remove sheet, add-tracks selection + append (7→9), clear dialog copy, empty state, session update, history retention |
+| Action sheet / track rows | Row main click plays the current visible list as the queue from that track; long-press multi-select unchanged; sheet top gains Play + Play next using the in-memory source list (single-track fallback after process recreation); Home/Album/Artist/Recent/Favorites/Playlist/Search/Queue-add wired | Emulator verified Library row click plays visible list, action sheet shows Play / Play next / Edit tags / Add to playlist / Remove from favorites / Details |
+| Settings page | Route `settings`; Playback (default play mode + speed persisted in settings, applied immediately, queue-restore note); Notifications and background playback (permission status allowed/denied/not-required for API <33 explanatory copy + Open notification settings when denied; Android 14 FGS mediaPlayback note); Local data (app-private storage label, Clear cache via `JsonStore.clearCache()` reporting cleared file count, no fake clear-all); About (name, version from app-passed `BuildConfig.VERSION_NAME`, offline note, compliance statement); no M4–M7 dead entries | Emulator verified all four groups, denied state, clear cache "Cleared 0/2 cached files" and `cache/remote` removal, version `0.1.0-dev-debug` |
+| Localization | Desktop Chinese copy | Default English + `values-zh-rCN` complete matching key sets (app + designsystem); JVM `StringResourceParityTest` asserts key sets and format placeholders match; localized unknown title/artist/album and all M2 status/error/action strings | Includes notification channel name, notification action labels, sleep/queue/settings copy |
+| Accessibility / responsive / motion | — | 48dp+ targets, localized `contentDescription`s (prev/next/play/pause/mode/speed/sleep/queue/favorite/more), combined title+subtitle semantics, selected/current `stateDescription`, `heading()` section titles, live-region notices; `heightIn` minimums instead of fixed heights; 2.0x font scale verified (player controls reflow to two rows, MiniPlayer 2 lines); `LocalReduceMotion` from `ANIMATOR_DURATION_SCALE == 0f` disables explicit animations; light/dark color schemes from M1 tokens | Visual screenshots captured per flow; screenshot rendering itself was verified via `screencap` + UI hierarchy dumps (the agent's model in this environment cannot view images, so verification of content is based on UI XML bounds/text and state dumps) |
+| Testing | Desktop UI tests | Added JVM tests: `PlayQueueTest` (18), `SleepTimerTest` (4), `PlaybackEngineTest` (34), `PlaybackUiLogicTest` (5), `StringResourceParityTest` (2), bringing the JVM suite to 295 tests; emulator UI verification with isolated dedicated AVD `tuneunseal_test_api34` (never the daily emulator) | Full connected test run not part of CI; debug APK, lint, unit tests, SBOM/notices and sensitive scan pass locally |
+
+### M2 known limitations / not self-verified on emulator
+
+- Audio focus contention (another app taking focus), `LOSS_TRANSIENT_CAN_DUCK` ducking, and
+  headphone/Bluetooth `ACTION_AUDIO_BECOMING_NOISY` are verified by `AudioFocusPolicy`/engine JVM tests
+  and code review only; not reproduced on the headless emulator.
+- Lockscreen playback controls were verified indirectly through the MediaSession metadata/actions and
+  notification; the emulator lockscreen itself was not unlocked/captured visually.
+- Sleep timer countdown expiry was verified by JVM tests; on the emulator only the end-of-current-track
+  stop was exercised (a 15-minute countdown was not waited out).
+- Light-theme screenshots were not separately captured on the emulator (theme follows the M1 color
+  schemes already validated in M1; both schemes use the same M2 components/tokens).
+- No screen recording was captured; evidence consists of screenshots, UI hierarchy XML dumps, the D4
+  matrix report and `dumpsys` outputs attached to the PRODUCT-153 validation comment.
