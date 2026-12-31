@@ -45,14 +45,16 @@ legal/final acceptance (M7) are not implemented yet.
     state dirty and retries with throttle) and isolated asynchronous history recorder (`history.json`
     plus Android `history_times.json` wall-clock timestamps)
   - `app/playback`: `PlaybackController` (process-wide coordinator), `PlaybackStorage` with a single
-    serial IO executor for settings/session/history reads-writes and SAF `sourceExists` probes (no
-    disk I/O or fsync on the main thread; asynchronous engine snapshots; bounded final session flush
-    on service destroy), `PlaybackEngineBootstrap` (fresh non-zero random shuffle seed per engine
-    creation), `Media3Backend` (ExoPlayer; `PlaybackParameters(speed, pitch = 1.0f)` preserves pitch
-    per D5), `EnginePlayer` + `PlaybackService : MediaSessionService` (media notification with
+    serial IO executor for settings/session/history reads-writes and startup-only SAF `sourceExists`
+    sanitization (no disk I/O, fsync or source probing on the main thread during playback; load/play/
+    next/previous paths rely on ExoPlayer's asynchronous errors with cause-based fallbacks; bounded
+    0.5 s final session flush on service destroy), `PlaybackEngineBootstrap` (fresh non-zero random
+    shuffle seed per engine creation), `Media3Backend` (ExoPlayer; `PlaybackParameters(speed, pitch =
+    1.0f)` preserves pitch per D5), `EnginePlayer` + `PlaybackService : MediaSessionService` (media notification with
     previous/play-pause/next/Stop, lock-screen/MediaSession metadata and controls, media keys),
-    `PlaybackControllerAccess` session gate, audio focus/becoming-noisy handling and notification
-    permission flow
+    `PlaybackControllerAccess` uid-based session gate (`ControllerInfo.uid` + `Process.myUid()` /
+    `PackageManager.getPackagesForUid`, never the client-reported `packageName`; fails closed), audio
+    focus/becoming-noisy handling and notification permission flow
   - `core:designsystem` + `feature:player` + `feature:settings` + `app`: `MiniPlayerBar`, Player page
     (seek preview/commit, 7-step speed picker, 4-mode cycle, sleep timer with live countdown, queue
     entry, more sheet, error/unsupported/retry states, light/dark, compact/two-column wide layout),
@@ -73,10 +75,11 @@ legal/final acceptance (M7) are not implemented yet.
   error card and no FFmpeg extension added (human decision pending). Full matrix and other Android
   differences: [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
   [`docs/m2-design-spec.md`](docs/m2-design-spec.md)
-- **Tests and checks**: 324 JVM unit tests across all modules (core:model 37, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 60, core:plugin-host 12, app 40); debug APK,
-  Android Lint, CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan and scanner
-  regression tests pass locally. Emulator verification for M2 (D1 navigation, tag metadata refresh,
+- **Tests and checks**: 339 JVM unit tests across all modules (core:model 37, core:store 68,
+  core:library 86, core:designsystem 21, core:playback 63, core:plugin-host 12, app 52); debug APK,
+  Android Lint (0 errors, 17 warnings: 7 dependency/plugin-version notices + 10 code/manifest
+  warnings), CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (208 files) and
+  scanner regression tests pass locally. Emulator verification for M2 (D1 navigation, tag metadata refresh,
   notification/lock-screen, media keys, D4 matrix) uses an isolated dedicated test AVD; evidence is
   attached to the internal validation record, not committed here
 - **Release builds** are **unsigned** (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
@@ -135,8 +138,8 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 324 total)
-./gradlew lintDebug                   # Android Lint (all modules; 0 errors)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 339 total)
+./gradlew lintDebug                   # Android Lint (all modules; 0 errors; :app report 17 warnings)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
 ./gradlew clean assembleDebug testDebugUnitTest lintDebug sbom
@@ -204,19 +207,28 @@ no serialization compiler plugin).
 ## M2 playback architecture notes
 
 - **Main-thread discipline**: the engine state machine, UI state and MediaSession adapter run on the
-  main thread. Settings/session/history reads, SAF source-existence probes and writes (including
-  `JsonStore` fsync) run on `PlaybackStorage`'s single serial IO executor. The engine hands over
-  immutable `SessionState` snapshots and receives completion callbacks on main; at most one write is
-  in flight with one coalesced follow-up, failed writes keep the session dirty and retry after a 1 s
-  throttle, and history failures never change playback state. Service destroy serializes the final
-  snapshot behind queued writes and awaits completion (bounded 2 s) before releasing the backend.
+  main thread. Settings/session/history reads and writes (including `JsonStore` fsync) plus startup
+  session sanitization (`sourceExists`, guarded against main-thread calls) run on `PlaybackStorage`'s
+  single serial IO executor. Playback load paths (play/next/previous/jump/retry) never probe the
+  source synchronously: missing/denied sources arrive as asynchronous ExoPlayer errors mapped to
+  `MISSING_SOURCE` / `PERMISSION_DENIED` with cause-chain fallbacks. The engine hands over immutable
+  `SessionState` snapshots and receives completion callbacks on main; at most one write is in flight
+  with one coalesced follow-up, failed writes keep the session dirty and retry after a 1 s throttle
+  (including a one-shot retry while paused, when the tick loop is not running), and history failures
+  never change playback state. Service destroy serializes the final snapshot behind queued writes and
+  awaits completion (bounded 0.5 s; an overrun continues on IO) before releasing the backend.
 - **Startup restore**: the controller creates a default engine immediately, then loads settings, the
-  sanitized session (source probes on IO) and history top asynchronously. The loaded state is applied
-  on the main thread only if no user/system interaction happened meanwhile, and restore never starts
-  playback.
+  sanitized session (source probes on IO) and history top asynchronously. If no user/system
+  interaction happened meanwhile, the loaded state is applied on the main thread; if an interaction
+  already happened, only persisted settings and (while history is untouched) history top are applied
+  to the live engine, so a stale session restore never clobbers fresh state and preferences are not
+  lost. Restore never starts playback.
 - **Session gate**: `PlaybackService` remains exported for system media controllers; `onGetSession`
-  allows the app package, Media3-trusted controllers and system packages (`android`,
-  `com.android.systemui`, `com.android.bluetooth`) and rejects other third-party controllers.
+  never trusts the client-reported `packageName` and authorizes by kernel-supplied `ControllerInfo.uid`:
+  it allows this app's uid, Media3-trusted controllers, and uids that `PackageManager.getPackagesForUid`
+  authoritatively maps to this app's package or to a system media-controller package (`android`,
+  `com.android.systemui`, `com.android.bluetooth`); unknown uids or lookup failures fail closed, so a
+  third-party app spoofing `packageName="com.android.systemui"` is rejected.
 - **Evidence boundaries**: D4's measured matrix and M2 differences are recorded in
   [`docs/parity-differences.md`](docs/parity-differences.md); raw emulator files (screenshots,
   UI hierarchy dumps, `dumpsys` outputs, AVD properties, crash log) are attached to the internal

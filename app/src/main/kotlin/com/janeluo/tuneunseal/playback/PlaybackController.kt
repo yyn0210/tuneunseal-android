@@ -49,12 +49,15 @@ import java.io.File
  *   [StateFlow] snapshot to the UI;
  * - restores `session.json` asynchronously: settings/session/history reads and
  *   SAF/file `sourceExists` probes run on the serial IO executor of
- *   [PlaybackStorage]; the sanitized result is applied on the main thread only
- *   if the user has not interacted with playback meanwhile;
+ *   [PlaybackStorage]; the sanitized session is applied on the main thread only
+ *   if the user has not interacted with playback meanwhile. If an interaction
+ *   happened first, the live engine/session is kept and only the persisted
+ *   settings/history preferences are applied to it (never lost);
  * - runs the engine tick loop (~10 Hz) while playing or while a sleep countdown
- *   is active (real-time countdown also while paused); engine mutations stay on
- *   the main thread and only immutable snapshots/async write requests cross to
- *   the IO executor;
+ *   is active (real-time countdown also while paused), plus a one-shot retry
+ *   when a paused session write failed; engine mutations stay on the main
+ *   thread and only immutable snapshots/async write requests cross to the IO
+ *   executor;
  * - requests/abandons audio focus and applies [AudioFocusPolicy] decisions
  *   (pause on loss, resume after transient loss only when the user did not
  *   pause, duck to 20% on can-duck, pause on headphone/BT disconnect);
@@ -105,6 +108,7 @@ class PlaybackController private constructor(
     internal val player: EnginePlayer = EnginePlayer(this)
 
     private var tickJob: Job? = null
+    private var sessionRetryJob: Job? = null
     private var serviceAttached = false
     private var hasAudioFocus = false
     private var lastPublishedKey: String? = null
@@ -171,7 +175,10 @@ class PlaybackController private constructor(
             clockMs = { SystemClock.elapsedRealtime() },
             wallClockMs = { System.currentTimeMillis() },
             sessionWriter = SessionWriter { session, onResult ->
-                storage.saveSession(session, onResult)
+                storage.saveSession(session) { ok ->
+                    onResult(ok)
+                    if (!ok) schedulePausedSessionRetry()
+                }
             },
             recordHistory = HistoryRecorder { trackId, atMs, onResult ->
                 storage.recordHistory(trackId, atMs, onResult)
@@ -182,16 +189,25 @@ class PlaybackController private constructor(
 
     /**
      * Loads settings, the sanitized session (source probes run on the IO
-     * executor) and history top, then applies them on the main thread. Results
-     * that arrive after user/system interaction are discarded so startup never
-     * clobbers fresh state.
+     * executor) and history top, then applies them on the main thread.
+     *
+     * If user/system interaction happened while startup IO was in flight, the
+     * stale saved session restore is skipped so startup never clobbers fresh
+     * state — but persisted settings and history top are still applied to the
+     * live engine through [PlaybackEngine.applyPersistedPreferences].
      */
     private fun loadPersistedState(initial: Boolean) {
         val generation = interactionGeneration
         storage.loadStartup(
             sanitizeSession = { saved -> PlaybackSession.sanitize(saved, backend::sourceExists) },
         ) { loaded ->
-            if (interactionGeneration != generation) return@loadStartup
+            if (interactionGeneration != generation) {
+                engine.applyPersistedPreferences(loaded.settings, loaded.historyTop)
+                lastPublishedKey = null
+                publishSnapshot()
+                if (!initial) ensureTickLoop()
+                return@loadStartup
+            }
             val fresh = buildEngine(loaded.settings, loaded.historyTop)
             fresh.setVolume(loaded.settings.volume.toFloat())
             fresh.setMuted(loaded.settings.muted)
@@ -235,8 +251,11 @@ class PlaybackController private constructor(
         serviceAttached = false
         tickJob?.cancel()
         tickJob = null
+        sessionRetryJob?.cancel()
+        sessionRetryJob = null
         // Capture the final immutable session, serialize it behind queued
-        // writes on the IO executor and await its completion (bounded) before
+        // writes on the IO executor and await its completion with a short
+        // bounded timeout (the write continues on IO if it overruns) before
         // releasing the backend and reloading the paused restored state.
         val finalSession = engine.currentSession()
         storage.saveSessionBlocking(finalSession, SERVICE_DESTROY_FLUSH_TIMEOUT_MS)
@@ -300,7 +319,10 @@ class PlaybackController private constructor(
 
     private fun ensureTickLoop() {
         val snap = engine.snapshot()
-        if (!snap.isPlaying && snap.sleepRemainingMs == null) return
+        if (!snap.isPlaying && snap.sleepRemainingMs == null) {
+            schedulePausedSessionRetry()
+            return
+        }
         if (tickJob?.isActive == true) return
         tickJob = scope.launch {
             while (isActive) {
@@ -309,8 +331,32 @@ class PlaybackController private constructor(
                 syncFocusWithState()
                 publishSnapshot()
                 val after = engine.snapshot()
-                if (!after.isPlaying && after.sleepRemainingMs == null) break
+                if (!after.isPlaying && after.sleepRemainingMs == null) {
+                    // The loop is about to stop while paused; hand any pending
+                    // session-write retry over to the one-shot paused retry job.
+                    schedulePausedSessionRetry()
+                    break
+                }
             }
+        }
+    }
+
+    /**
+     * Paused session writes fail without the tick loop running (it only runs
+     * while playing or counting down a sleep timer), so schedule a one-shot
+     * tick at the engine's retry deadline. Failures of that retry arrive via
+     * the session-writer callback and reschedule; success clears the pending
+     * retry in the engine and no further job is scheduled.
+     */
+    private fun schedulePausedSessionRetry() {
+        val snap = engine.snapshot()
+        if (snap.isPlaying || snap.sleepRemainingMs != null) return
+        val delayMs = engine.sessionRetryDelayMs() ?: return
+        if (sessionRetryJob?.isActive == true) return
+        sessionRetryJob = scope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            engine.tick()
+            publishSnapshot()
         }
     }
 
@@ -761,7 +807,7 @@ class PlaybackController private constructor(
 
     companion object {
         private const val TICK_MS = 100L
-        private const val SERVICE_DESTROY_FLUSH_TIMEOUT_MS = 2_000L
+        private const val SERVICE_DESTROY_FLUSH_TIMEOUT_MS = 500L
         private const val TAG = "TuneUnsealPlayback"
 
         fun create(context: Context): PlaybackController {

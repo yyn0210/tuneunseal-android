@@ -47,7 +47,7 @@ M1 底部导航的「歌单」顶级 Tab 移除，迁移为两个等价入口：
 - 行为矩阵：
   - 二级页面（专辑/歌手/最近/喜欢/搜索/歌单详情/添加曲目/标签编辑/设置二级）：返回上一页，触发系统预测性返回动画；
   - 播放页/队列页（作为壳内页面打开时）：返回来源页；播放页不因返回而停止播放；
-  - 顶级目的地（首页/曲库/设置）：返回切回首页（已位于首页时交由系统预测性返回退出到桌面/最近任务）；顶级导航（底栏/Rail/空状态「去曲库」/返回首页）在目标已在返回栈中时回退到该目标并丢弃其上子页面，否则以 `saveState=false`、`restoreState=false` 清除子页面栈后导航，绝不恢复残留的播放页/队列/喜欢等深层子页面而表现为无响应；
+  - 顶级目的地（首页/曲库/设置）：返回切回首页（已位于首页时交由系统预测性返回退出到桌面/最近任务）；顶级导航（底栏/Rail/空状态「去曲库」/返回首页，`navigateTopLevel`）语义与 Navigation 2.9.8 `NavController` 对齐：目标已是当前页时 no-op（重复点击当前 Tab 不重建页面、不丢状态）；目标已在返回栈中时 `popBackStack(target, inclusive=false, saveState = target == start)` 回退到该目标并丢弃其上子页面（回到首页时保存其他顶级 Tab 状态，便于再次进入时恢复）；目标不在返回栈中时使用 `popUpTo(start) { saveState = true }` + `launchSingleTop = true` + `restoreState = target != start` 导航，保留/恢复顶级页状态（不整体关闭 `saveState/restoreState`），随后弹出恢复出的子页面（播放页/队列/喜欢等）以保证最终落到该顶级页，不会表现为无响应；
   - 模态 Sheet/Dialog/多选模式：返回优先关闭模态或退出多选，不离开页面；
   - 播放器页面内没有任何“返回即停止播放”的语义；停止播放仅在通知/锁屏/媒体键/队列清空等显式动作中发生。
 
@@ -147,10 +147,10 @@ M1 底部导航的「歌单」顶级 Tab 移除，迁移为两个等价入口：
 
 - 媒体通知字段：标题（曲目标题，缺省回退文件名/「未知标题」）、歌手（缺省本地化「未知歌手」）、专辑（可选，显示在副标题/锁屏）、播放/暂停状态、进度（时长与位置，来自会话 playbackspeed 无关的媒体时间）、应用图标/封面占位；
 - 通知动作：上一首、播放/暂停、下一首、**停止**；点击通知内容区打开 `MainActivity`（如已在运行则带到前台，不新建任务栈）；
-- 锁屏/外部 MediaController 可见动作：播放、暂停、停止、上一首、下一首、跳转；`PlaybackService` 保持 `exported=true` 供系统媒体控制器（SystemUI/蓝牙/框架）连接，`onGetSession` 通过 `PlaybackControllerAccess` 仅放行本应用包名、Media3 信任控制器与系统媒体控制器（`android`/`com.android.systemui`/`com.android.bluetooth`），拒绝任意第三方应用控制器；
+- 锁屏/外部 MediaController 可见动作：播放、暂停、停止、上一首、下一首、跳转；`PlaybackService` 保持 `exported=true` 供系统媒体控制器（SystemUI/蓝牙/框架）连接，`onGetSession` 通过 `PlaybackControllerAccess` 按内核提供的 `ControllerInfo.uid` 鉴权（绝不信任客户端自报的 `packageName`）：放行本应用 uid、Media3 信任控制器，以及经 `PackageManager.getPackagesForUid(uid)` 权威归属到本应用包名或系统媒体控制器包名（`android`/`com.android.systemui`/`com.android.bluetooth`）的 uid；未知 uid 或包查询失败一律 fail-closed，拒绝任意第三方应用控制器（包括伪造 `packageName="com.android.systemui"` 的非系统 uid）；
 - 通知/锁屏元数据从引擎实时快照构建；标签保存成功后调用 `PlaybackController.updateTrackMetadata` 刷新队列项、通知与锁屏标题/歌手/专辑并标记会话待落盘；
 - 媒体键：播放/暂停键切换、上一首/下一首键切歌（单曲循环下“下一首”仍切到下一首，见队列语义）、**停止键（`KEYCODE_MEDIA_STOP`）/系统停止 = 停止播放并清空当前位置（保留队列与当前项，位置归 0）**；
-- 会话销毁或应用终止：保持 `session.json` 最新（节流写入 + 暂停/停止/销毁时写入），不丢队列；启动加载、设置/会话/历史读写与 SAF 来源探测在单一串行 IO 执行器上异步完成，不阻塞主线程，写入失败保留脏状态并按节流重试；服务销毁时等待最后一次会话落盘（有界超时）后再释放播放器；
+- 会话销毁或应用终止：保持 `session.json` 最新（节流写入 + 暂停/停止/销毁时写入），不丢队列；启动加载、设置/会话/历史读写与启动清理的 SAF 来源探测（`sourceExists`，带主线程断言）在单一串行 IO 执行器上异步完成，不阻塞主线程；播放/切歌/重试路径不探测来源，缺失/无权限由 ExoPlayer 异步错误（含 cause 链回退，以及 API 34 SAF 将 `FileNotFoundException` 包装进 `IllegalArgumentException` 消息文本的情况）映射为 `MISSING_SOURCE`/`PERMISSION_DENIED`；写入失败保留脏状态并按 1 s 节流重试（暂停时由一次性重试任务驱动）；启动竞态下若已有用户交互，不套用旧会话，但仍把已持久化的设置与（尚未产生历史前的）历史置顶应用到现有引擎；服务销毁时等待最后一次会话落盘（有界 0.5 s，超时则继续在 IO 执行）后再释放播放器；
 - 通知权限被拒绝（Android 13+）：播放不被阻塞；媒体会话仍工作（穿戴/蓝牙媒体键可控制），应用内提示通知可能不可见；不循环追问，设置页可查看状态并跳转系统设置；
 - 首次请求时机：用户首次触发播放时请求一次 `POST_NOTIFICATIONS`；若拒绝，后续播放不再自动弹窗，仅在设置页保留入口与提示。
 
@@ -164,7 +164,7 @@ M1 底部导航的「歌单」顶级 Tab 移除，迁移为两个等价入口：
 
 ### 4.3 权限最小化
 
-- 新增权限：`POST_NOTIFICATIONS`（API 33+ 运行时）、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PLAYBACK`（API 34+ 前台服务类型 `mediaPlayback`）、`WAKE_LOCK`（后台播放保持唤醒，普通权限；ExoPlayer 通过 `Media3Backend.ensurePlayer()` 的 `setWakeMode(C.WAKE_MODE_LOCAL)` 使用，仅作用于本地文件播放）；
+- 新增权限：`POST_NOTIFICATIONS`（API 33+ 运行时）、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PLAYBACK`（API 34+ 前台服务类型 `mediaPlayback`）、`WAKE_LOCK`（后台播放保持唤醒，普通权限；ExoPlayer 通过 `Media3Backend.ensurePlayer()` 的 `setWakeMode(C.WAKE_MODE_LOCAL)` 使用，仅获取 CPU partial wake lock 并作用于本地文件播放，不获取 Wi-Fi lock）；
 - 不申请 `RECORD_AUDIO`、不申请广泛存储权限（`READ_EXTERNAL_STORAGE`/`WRITE_EXTERNAL_STORAGE`/`MANAGE_EXTERNAL_STORAGE`）、不申请网络权限（M5 由插件宿主/网络声明再评估）；
 - 音频来源仅来自 M1 已授权的 SAF URI 或应用可访问文件路径。
 

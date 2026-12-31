@@ -11,8 +11,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import android.os.Looper
 import com.janeluo.tuneunseal.model.QueueItem
 import java.io.File
+import java.io.FileNotFoundException
 
 /**
  * Production [PlaybackBackend] backed by Media3/ExoPlayer.
@@ -24,6 +26,13 @@ import java.io.File
  * - Audio focus and becoming-noisy are handled by [PlaybackController] via
  *   `AudioManager` so focus loss / headphone unplug pause the engine and surface
  *   a UI notice (ExoPlayer's own handlers are disabled).
+ * - Load never probes the source on the calling (main) thread: ExoPlayer's
+ *   asynchronous errors are mapped through [mapMedia3Error] (a missing SAF or
+ *   file source arrives as `ERROR_CODE_IO_FILE_NOT_FOUND` /
+ *   `ERROR_CODE_IO_UNSPECIFIED` with a `FileNotFoundException` cause, denied
+ *   access as `ERROR_CODE_IO_NO_PERMISSION` / `SecurityException`). The only
+ *   source probe is [sourceExists], used by startup session sanitization on
+ *   [PlaybackStorage]'s serial IO executor and guarded against main-thread use.
  * - Errors are mapped to [PlaybackError] for localized UI copy; no exception
  *   escapes to the service.
  */
@@ -51,7 +60,8 @@ class Media3Backend(
             .setAudioAttributes(attrs, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(false)
             // B8: local-playback wake mode uses the declared WAKE_LOCK
-            // permission so CPU/Wi-Fi wake locks stay scoped to local files.
+            // permission for a CPU partial wake lock scoped to local files
+            // (ExoPlayer's WAKE_MODE_LOCAL does not acquire a Wi-Fi lock).
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         created.addListener(listener)
@@ -62,8 +72,8 @@ class Media3Backend(
     override fun load(item: QueueItem): PlaybackError? {
         pendingError = null
         val uri = resolveUri(item.path)
-        val check = checkSource(uri)
-        if (check != null) return check
+        // No synchronous source probe here: `prepare()` is asynchronous and
+        // missing/denied sources surface through `onPlayerError` -> mapError.
         return try {
             val p = ensurePlayer()
             p.stop()
@@ -163,8 +173,20 @@ class Media3Backend(
         return if (parsed.scheme == null) Uri.fromFile(File(path)) else parsed
     }
 
-    /** Startup session cleanup probe: true when the source can still be opened. */
-    fun sourceExists(path: String): Boolean = checkSource(resolveUri(path)) == null
+    /**
+     * Startup session cleanup probe: true when the source can still be opened.
+     *
+     * Runs only on [PlaybackStorage]'s serial IO executor (never on the main
+     * thread) during startup session sanitization. Playback load paths
+     * (play/next/previous/jump/retry/natural end) must never call this.
+     */
+    fun sourceExists(path: String): Boolean {
+        checkNotMainThread(
+            isMainThread = Looper.myLooper() == Looper.getMainLooper(),
+            operation = "Media3Backend.sourceExists",
+        )
+        return checkSource(resolveUri(path)) == null
+    }
 
     private fun checkSource(uri: Uri): PlaybackError? = when (uri.scheme) {
         "file" -> {
@@ -189,10 +211,59 @@ class Media3Backend(
         else -> null
     }
 
-    private fun mapError(error: PlaybackException): PlaybackError = when (error.errorCode) {
+    private fun mapError(error: PlaybackException): PlaybackError =
+        mapMedia3Error(error.errorCode, error.cause)
+}
+
+/**
+ * Asserts that a source probe never runs on the main thread. Extracted as a
+ * pure function so the guard itself is JVM-testable.
+ */
+internal fun checkNotMainThread(isMainThread: Boolean, operation: String) {
+    check(!isMainThread) { "$operation must not run on the main thread" }
+}
+
+/**
+ * Maps a Media3 `PlaybackException` code plus its cause chain to a
+ * user-facing [PlaybackError]. Cause-based fallbacks cover platforms that
+ * report a missing/denied SAF document under `ERROR_CODE_IO_UNSPECIFIED`
+ * (or another generic code) with a `FileNotFoundException` /
+ * `SecurityException` cause.
+ */
+internal fun mapMedia3Error(errorCode: Int, cause: Throwable?): PlaybackError {
+    fun causeError(): PlaybackError? {
+        var cursor = cause
+        var depth = 0
+        while (cursor != null && depth < 16) {
+            when (cursor) {
+                is SecurityException -> return PlaybackError.PERMISSION_DENIED
+                is FileNotFoundException -> return PlaybackError.MISSING_SOURCE
+                // API 34 DocumentsProvider/FileSystemProvider wraps the SAF
+                // FileNotFoundException in an IllegalArgumentException whose
+                // message carries the exception text ("...: java.io.FileNotFoundException:
+                // Missing file ...") without preserving it as a cause.
+                is IllegalArgumentException -> {
+                    val message = cursor.message.orEmpty()
+                    if (message.contains("FileNotFoundException")) {
+                        return PlaybackError.MISSING_SOURCE
+                    }
+                    if (message.contains("SecurityException") || message.contains("Permission Denial")) {
+                        return PlaybackError.PERMISSION_DENIED
+                    }
+                }
+            }
+            val next = cursor.cause
+            if (next === cursor) break
+            cursor = next
+            depth += 1
+        }
+        return null
+    }
+    return when (errorCode) {
         PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> PlaybackError.MISSING_SOURCE
         PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> PlaybackError.PERMISSION_DENIED
-        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED ->
+            causeError() ?: PlaybackError.LOAD_FAILED
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
@@ -207,6 +278,6 @@ class Media3Backend(
         PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
         PlaybackException.ERROR_CODE_DECODING_FAILED,
         -> PlaybackError.PLAYBACK_FAILED
-        else -> PlaybackError.PLAYBACK_FAILED
+        else -> causeError() ?: PlaybackError.PLAYBACK_FAILED
     }
 }

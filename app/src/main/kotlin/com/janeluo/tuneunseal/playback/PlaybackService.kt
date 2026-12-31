@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -58,9 +59,14 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        // Never trust controllerInfo.packageName: Media3 copies it from the
+        // client ConnectionRequest without verifying it against the calling
+        // uid. Identity is checked through the kernel-supplied uid.
         val allowed = PlaybackControllerAccess.isAllowed(
-            callerPackage = controllerInfo.packageName,
+            callerUid = controllerInfo.uid,
             trusted = controllerInfo.isTrusted,
+            ownUid = Process.myUid(),
+            packagesForUid = { uid -> packageManager.getPackagesForUid(uid) },
             ownPackage = packageName,
         )
         return if (allowed) mediaSession else null

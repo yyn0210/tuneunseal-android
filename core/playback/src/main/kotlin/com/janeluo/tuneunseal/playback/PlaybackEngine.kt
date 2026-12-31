@@ -3,6 +3,7 @@ package com.janeluo.tuneunseal.playback
 import com.janeluo.tuneunseal.model.PlayMode
 import com.janeluo.tuneunseal.model.QueueItem
 import com.janeluo.tuneunseal.model.SessionState
+import com.janeluo.tuneunseal.model.Settings
 import com.janeluo.tuneunseal.model.sanitizePlaybackSpeed
 
 /** User-facing playback error categories; UI maps these to localized strings. */
@@ -109,6 +110,7 @@ class PlaybackEngine(
     private var interruption: PlaybackInterruption? = null
 
     private var lastHistoryTop: String? = initialHistoryTop
+    private var historyTouched = false
     private var generation = 0L
     private var sessionDirty = false
     private var sessionMutationSeq = 0L
@@ -222,6 +224,31 @@ class PlaybackEngine(
         sessionMutationSeq += 1
         generation += 1
         lastObserved = observe()
+    }
+
+    /**
+     * Applies startup-loaded preferences to an engine that already exists
+     * because the user interacted before the asynchronous startup load
+     * finished. Only settings/history preferences are applied; the live queue,
+     * current item, position and playback state are never replaced, so a stale
+     * saved session can never clobber user actions.
+     *
+     * [historyTop] is only applied while this engine has not recorded any
+     * history yet; once the user has played something, the fresh history wins.
+     */
+    fun applyPersistedPreferences(settings: Settings, historyTop: String?) {
+        queue.setMode(settings.playMode)
+        volume = if (settings.volume.isFinite()) {
+            settings.volume.toFloat().coerceIn(0f, 1f)
+        } else {
+            DEFAULT_VOLUME.toFloat()
+        }
+        muted = settings.muted
+        backend.setVolume(effectiveVolume())
+        setSpeed(settings.playbackSpeed)
+        if (!historyTouched && historyTop != null) {
+            lastHistoryTop = historyTop
+        }
     }
 
     /**
@@ -546,8 +573,10 @@ class PlaybackEngine(
                 val recorder = recordHistory
                 if (recorder == null) {
                     lastHistoryTop = playing.id
+                    historyTouched = true
                 } else {
                     historyWriteInFlight = true
+                    historyTouched = true
                     val trackId = playing.id
                     var completed = false
                     val completion: (Boolean) -> Unit = { ok ->
@@ -638,6 +667,20 @@ class PlaybackEngine(
         }
     }
 
+    /**
+     * True while a failed session write is waiting for its retry backoff.
+     * Used by the controller to schedule a one-shot retry while paused, when
+     * the tick loop is otherwise not running.
+     */
+    fun hasPendingSessionRetry(): Boolean = nextSessionRetryAtMs != 0L
+
+    /** Milliseconds until the pending session retry is due, or null when none is pending. */
+    fun sessionRetryDelayMs(): Long? {
+        val retryAt = nextSessionRetryAtMs
+        if (retryAt == 0L) return null
+        return (retryAt - clockMs()).coerceAtLeast(0L)
+    }
+
     private fun onSessionWriteResult(ok: Boolean, written: SessionState, seq: Long, requestedAtMs: Long) {
         sessionWriteInFlight = false
         if (ok) {
@@ -661,6 +704,7 @@ class PlaybackEngine(
         historyWriteInFlight = false
         if (ok) {
             lastHistoryTop = trackId
+            historyTouched = true
             nextHistoryRetryAtMs = 0L
         } else {
             nextHistoryRetryAtMs = clockMs() + HISTORY_RETRY_DELAY_MS

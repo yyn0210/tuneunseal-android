@@ -257,16 +257,11 @@ fun TuneUnsealApp(
     var batchCreateError by remember { mutableStateOf<String?>(null) }
 
     fun navigateTop(route: String) {
-        val plan = planTopLevelNavigation(route) { target ->
-            navController.popBackStack(target, inclusive = false)
-        }
-        if (plan == TopLevelNavPlan.NAVIGATE_CLEARING_CHILD_STACK) {
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) { saveState = false }
-                launchSingleTop = true
-                restoreState = false
-            }
-        }
+        navigateTopLevel(
+            targetRoute = route,
+            startRoute = Routes.HOME,
+            host = NavControllerTopLevelHost(navController),
+        )
     }
 
     fun openPlaylists() {
@@ -730,6 +725,31 @@ fun TuneUnsealApp(
             }
         }
     }
+}
+
+/**
+ * Adapts the Compose [NavHostController] to [TopLevelNavHost] so top-level
+ * navigation semantics are unit-testable with a faithful fake.
+ */
+private class NavControllerTopLevelHost(
+    private val navController: NavHostController,
+) : TopLevelNavHost {
+    override val currentRoute: String?
+        get() = navController.currentDestination?.route
+
+    override fun popBackStack(route: String, inclusive: Boolean, saveState: Boolean): Boolean =
+        navController.popBackStack(route, inclusive = inclusive, saveState = saveState)
+
+    override fun navigateTopLevel(route: String, restoreState: Boolean) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            this.restoreState = restoreState
+        }
+    }
+
+    override fun popRestoredChildPagesAbove(route: String): Boolean =
+        navController.popBackStack(route, inclusive = false)
 }
 
 @Composable

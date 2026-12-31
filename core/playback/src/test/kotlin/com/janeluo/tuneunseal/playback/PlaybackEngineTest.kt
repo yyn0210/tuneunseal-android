@@ -3,6 +3,7 @@ package com.janeluo.tuneunseal.playback
 import com.janeluo.tuneunseal.model.PlayMode
 import com.janeluo.tuneunseal.model.QueueItem
 import com.janeluo.tuneunseal.model.SessionState
+import com.janeluo.tuneunseal.model.Settings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -768,6 +769,126 @@ class PlaybackEngineTest {
         engine.tick()
         assertEquals(2, completions.size)
         assertTrue(engine.snapshot().isPlaying)
+    }
+
+    @Test
+    fun apply_persisted_preferences_updates_settings_without_replacing_live_session() {
+        val fake = FakePlaybackBackend(10_000L)
+        val engine = engine(fake, PlayMode.SEQUENTIAL)
+        engine.playQueue(items(2, 10_000L), 0)
+        fake.advance(1_500L)
+        engine.tick()
+
+        engine.applyPersistedPreferences(
+            Settings(
+                volume = 0.25,
+                muted = true,
+                playMode = PlayMode.REPEAT_ONE,
+                playbackSpeed = 1.5,
+            ),
+            historyTop = "track-0",
+        )
+
+        val snapshot = engine.snapshot()
+        assertEquals(listOf("track-0", "track-1"), snapshot.queue.map { it.id })
+        assertEquals(0, snapshot.queueIndex)
+        assertEquals("track-0", snapshot.current?.id)
+        assertEquals(1_500L, snapshot.positionMs)
+        assertTrue(snapshot.isPlaying)
+        assertEquals(PlayMode.REPEAT_ONE, snapshot.mode)
+        assertEquals(1.5, snapshot.speed, 0.0)
+        assertEquals(1.5, fake.speed, 0.0)
+        assertEquals(0.25f, snapshot.volume, 0.0001f)
+        assertTrue(snapshot.muted)
+        assertEquals(0f, fake.volume, 0.0001f)
+    }
+
+    @Test
+    fun apply_persisted_preferences_applies_history_top_only_before_history_is_touched() {
+        val fake = FakePlaybackBackend(10_000L)
+        var attempts = 0
+        val completions = ArrayList<(Boolean) -> Unit>()
+        val engine = PlaybackEngine(
+            backend = fake,
+            mode = PlayMode.SEQUENTIAL,
+            seed = 42L,
+            clockMs = { now },
+            wallClockMs = { now },
+            recordHistory = HistoryRecorder { _, _, onResult ->
+                attempts += 1
+                completions.add(onResult)
+            },
+        )
+
+        // Before any history attempt: persisted history top dedupes playback.
+        engine.applyPersistedPreferences(Settings(), historyTop = "track-0")
+        engine.playQueue(items(1, 10_000L), 0)
+        engine.tick()
+        assertEquals(0, attempts)
+
+        // After a history attempt (even one that failed), a late startup
+        // history top must not suppress the retry for the current track.
+        val second = PlaybackEngine(
+            backend = FakePlaybackBackend(10_000L),
+            mode = PlayMode.SEQUENTIAL,
+            seed = 42L,
+            clockMs = { now },
+            wallClockMs = { now },
+            recordHistory = HistoryRecorder { _, _, onResult ->
+                attempts += 1
+                completions.add(onResult)
+            },
+        )
+        second.playQueue(items(1, 10_000L), 0)
+        second.tick()
+        assertEquals(1, attempts)
+        completions[0](false)
+        second.applyPersistedPreferences(Settings(), historyTop = "track-0")
+        now += 1_000L
+        second.tick()
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun failed_session_write_while_paused_exposes_retry_and_succeeds_after_delay() {
+        val fake = FakePlaybackBackend(30_000L)
+        val writer = ManualSessionWriter()
+        val engine = PlaybackEngine(
+            backend = fake,
+            mode = PlayMode.SEQUENTIAL,
+            seed = 42L,
+            clockMs = { now },
+            wallClockMs = { now },
+            sessionWriter = writer,
+        )
+        engine.playQueue(items(1, 30_000L), 0)
+        engine.tick()
+        assertEquals(1, writer.requests.size)
+        writer.requests[0].second(true)
+
+        engine.pause()
+        engine.tick()
+        assertEquals(2, writer.requests.size)
+        assertFalse(engine.hasPendingSessionRetry())
+        assertNull(engine.sessionRetryDelayMs())
+
+        writer.requests[1].second(false)
+        assertTrue(engine.hasPendingSessionRetry())
+        assertEquals(1_000L, engine.sessionRetryDelayMs())
+
+        // Throttled within the retry delay.
+        now += 100L
+        engine.tick()
+        assertEquals(2, writer.requests.size)
+        assertEquals(900L, engine.sessionRetryDelayMs())
+
+        // Due after the 1s delay: paused tick retries the write.
+        now += 900L
+        engine.tick()
+        assertEquals(3, writer.requests.size)
+        writer.requests[2].second(true)
+        assertFalse(engine.hasPendingSessionRetry())
+        assertNull(engine.sessionRetryDelayMs())
     }
 
     private class ManualSessionWriter : SessionWriter {
