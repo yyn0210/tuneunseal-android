@@ -1,7 +1,8 @@
 package com.janeluo.tuneunseal.ui
 
+import android.app.Application
 import androidx.annotation.StringRes
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
@@ -14,17 +15,21 @@ import com.janeluo.tuneunseal.designsystem.format.Formatters
 import com.janeluo.tuneunseal.designsystem.model.AlbumUiModel
 import com.janeluo.tuneunseal.designsystem.model.ArtistUiModel
 import com.janeluo.tuneunseal.designsystem.model.ImportResultUi
+import com.janeluo.tuneunseal.designsystem.model.LyricsSourceUi
 import com.janeluo.tuneunseal.designsystem.model.TrackEditability
 import com.janeluo.tuneunseal.library.TrackEditability as LibTrackEditability
 import com.janeluo.tuneunseal.designsystem.model.TrackInspectionUi
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
 import com.janeluo.tuneunseal.designsystem.model.buildAlbumUiModels
 import com.janeluo.tuneunseal.designsystem.model.buildArtistUiModels
+import com.janeluo.tuneunseal.library.LyricsSource as LibLyricsSource
 import com.janeluo.tuneunseal.library.M3uImportOutcome
+import com.janeluo.tuneunseal.library.ScanIssueKind
 import com.janeluo.tuneunseal.library.ScanReport
 import com.janeluo.tuneunseal.library.TrackTagEdit
 import com.janeluo.tuneunseal.model.CoreError
 import com.janeluo.tuneunseal.model.Playlist
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,10 +48,19 @@ data class AppUiState(
     val playlists: List<Playlist> = emptyList(),
     val favorites: List<String> = emptyList(),
     val history: List<String> = emptyList(),
+    /** Android extension `history_times.json`: track id -> last-played epoch ms. */
+    val historyTimes: Map<String, Long> = emptyMap(),
     val scanning: Boolean = false,
     val importingM3u: Boolean = false,
     val exportingPlaylistId: String? = null,
+    /** Track whose tag save is in flight (survives rotation via ViewModel). */
+    val savingTagTrackId: String? = null,
+    /** Last tag-save failure detail for the tag editor banner. */
+    val tagSaveError: String? = null,
 ) {
+    /** True while any scan/import/export background task is in flight. */
+    val busy: Boolean get() = scanning || importingM3u || exportingPlaylistId != null
+
     fun track(id: String): TrackUiModel? = tracks.firstOrNull { it.id == id }
     fun favoriteTracks(): List<TrackUiModel> {
         val byId = tracks.associateBy { it.id }
@@ -56,6 +70,7 @@ data class AppUiState(
         val byId = tracks.associateBy { it.id }
         return history.mapNotNull { byId[it] }
     }
+    @Suppress("unused")
     fun playlistTracks(playlist: Playlist): List<TrackUiModel> {
         val byId = tracks.associateBy { it.id }
         return playlist.trackIds.mapNotNull { byId[it] }
@@ -83,7 +98,10 @@ sealed interface TagSaveOutcome {
  * exposes suspend-backed actions. All mutations refresh from the gateway so
  * every screen observes one consistent snapshot.
  */
-class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
+class AppViewModel(
+    application: Application,
+    private val gateway: LibraryGateway,
+) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -96,9 +114,20 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
 
     private var resultSeq = 0L
 
+    /** Re-runs the last import/scan action when the error sheet offers Retry. */
+    private var retryAction: (() -> Unit)? = null
+
     init {
         refresh()
     }
+
+    override fun onCleared() {
+        gateway.close()
+        super.onCleared()
+    }
+
+    /** True while any scan/import/export is running: only one background task at a time. */
+    private fun isBusy(): Boolean = _state.value.busy
 
     private fun nextResultId(): Long = ++resultSeq
 
@@ -106,7 +135,13 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
         _events.trySend(event)
     }
 
-    fun readable(t: Throwable): String = (t as? CoreError)?.message ?: "未知错误"
+    /** Data-layer [CoreError] messages stay as-is; anything else resolves to a localized fallback. */
+    fun readable(t: Throwable): String = (t as? CoreError)?.message
+        ?: getApplication<Application>().getString(DsR.string.unknown_error)
+
+    private fun Throwable.rethrowIfCancelled() {
+        if (this is CancellationException) throw this
+    }
 
     fun refresh() {
         viewModelScope.launch { loadNow() }
@@ -117,7 +152,8 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
             val snapshot = gateway.load()
             applySnapshot(snapshot)
             _state.update { it.copy(loading = false, loadError = false) }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            t.rethrowIfCancelled()
             _state.update { it.copy(loading = false, loadError = true) }
         }
     }
@@ -139,6 +175,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                 playlists = snapshot.playlists,
                 favorites = snapshot.favorites,
                 history = snapshot.history,
+                historyTimes = snapshot.historyTimes,
             )
         }
     }
@@ -148,19 +185,21 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
     // -----------------------------------------------------------------------
 
     fun importFolder(treeUri: String) {
-        if (_state.value.scanning) return
+        if (isBusy()) return
+        retryAction = { importFolder(treeUri) }
         _state.update { it.copy(scanning = true) }
         viewModelScope.launch {
             try {
                 val report = gateway.addTree(treeUri)
                 loadNow()
                 _state.update { it.copy(scanning = false) }
-                if (report.errors.any { it.startsWith("文件夹不存在") } && report.tracks.isEmpty()) {
+                if (report.issues.any { it.kind == ScanIssueKind.ROOT_MISSING } && report.tracks.isEmpty()) {
                     emit(UiEvent.Message(DsR.string.error_permission))
                 } else {
                     _importResult.value = scanResult(report)
                 }
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 _state.update { it.copy(scanning = false) }
                 _importResult.value = errorResult(readable(t))
             }
@@ -168,22 +207,19 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
     }
 
     fun importFiles(uris: List<String>) {
-        if (uris.isEmpty() || _state.value.scanning) return
+        if (uris.isEmpty() || isBusy()) return
+        retryAction = { importFiles(uris) }
         _state.update { it.copy(scanning = true) }
         viewModelScope.launch {
             try {
-                val encryptedSelected = uris.count { uri ->
-                    val name = gateway.displayName(uri) ?: return@count false
-                    com.janeluo.tuneunseal.model.isEncryptedAudioExtension(Formatters.extensionOf(name))
-                }
                 val report = gateway.importFiles(uris)
                 loadNow()
                 _state.update { it.copy(scanning = false) }
-                _importResult.value = ImportResultMapping.adjustEncryptedSelection(
-                    scanResult(report),
-                    encryptedSelected,
-                )
+                // Encrypted selections are already classified by the data layer
+                // (ScanReport.skippedReasons), so no message-prefix heuristics.
+                _importResult.value = scanResult(report)
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 _state.update { it.copy(scanning = false) }
                 _importResult.value = errorResult(readable(t))
             }
@@ -191,22 +227,32 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
     }
 
     fun rescan() {
-        if (_state.value.scanning) return
+        if (isBusy()) return
+        retryAction = { rescan() }
+        val before = _state.value.tracks.size
         _state.update { it.copy(scanning = true) }
         viewModelScope.launch {
             try {
                 val report = gateway.rescan()
                 loadNow()
                 _state.update { it.copy(scanning = false) }
-                emit(
-                    UiEvent.Message(
-                        DsR.string.library_scan_complete,
-                        listOf(report.tracks.size, report.skipped),
-                    ),
-                )
+                if (report.issues.isNotEmpty() || report.skipped > 0) {
+                    // Surface skipped/failed details in the result sheet instead
+                    // of silently dropping them into a one-line snackbar.
+                    _importResult.value = scanResult(report)
+                } else {
+                    val added = (report.tracks.size - before).coerceAtLeast(0)
+                    emit(
+                        UiEvent.Message(
+                            DsR.string.library_scan_complete_added,
+                            listOf(report.tracks.size, added, report.skipped),
+                        ),
+                    )
+                }
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 _state.update { it.copy(scanning = false) }
-                emit(UiEvent.Message(DsR.string.error_generic, listOf(readable(t))))
+                _importResult.value = errorResult(readable(t))
             }
         }
     }
@@ -226,7 +272,8 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
     // -----------------------------------------------------------------------
 
     fun importM3u(uri: String) {
-        if (_state.value.importingM3u) return
+        if (isBusy()) return
+        retryAction = { importM3u(uri) }
         viewModelScope.launch {
             val name = gateway.displayName(uri) ?: uri
             val ext = Formatters.extensionOf(name)
@@ -241,6 +288,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                 _state.update { it.copy(importingM3u = false) }
                 _importResult.value = m3uResult(outcome)
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 _state.update { it.copy(importingM3u = false) }
                 _importResult.value = ImportResultMapping.fromError(
                     nextResultId(),
@@ -251,14 +299,23 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
         }
     }
 
+    /** Retry the last import/scan after an error result sheet. */
+    fun retryLastImport() {
+        val action = retryAction ?: return
+        if (isBusy()) return
+        _importResult.value = null
+        action()
+    }
+
     private fun m3uResult(outcome: M3uImportOutcome): ImportResultUi =
         ImportResultMapping.fromM3u(nextResultId(), outcome)
 
-    fun suggestedExportFileName(playlistId: String): String =
+    /** Suggested export document name; runs on the gateway IO dispatcher. */
+    suspend fun suggestedExportFileName(playlistId: String): String =
         gateway.suggestedExportFileName(playlistId).ifBlank { "playlist.m3u8" }
 
     fun exportPlaylist(playlistId: String, targetUri: String) {
-        if (_state.value.exportingPlaylistId != null) return
+        if (_state.value.busy) return
         _state.update { it.copy(exportingPlaylistId = playlistId) }
         viewModelScope.launch {
             try {
@@ -267,6 +324,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                     ?: suggestedExportFileName(playlistId)
                 emit(UiEvent.Message(DsR.string.m3u_exported, listOf(name)))
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 emit(UiEvent.Message(DsR.string.error_export, listOf(readable(t))))
             } finally {
                 _state.update { it.copy(exportingPlaylistId = null) }
@@ -318,6 +376,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                     )
                 }
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 onResult(readable(t), null)
             }
         }
@@ -331,6 +390,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                 onResult(null)
                 emit(UiEvent.Message(DsR.string.playlist_renamed, listOf(renamed.name)))
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 onResult(readable(t))
             }
         }
@@ -346,6 +406,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                     emit(UiEvent.Message(DsR.string.playlist_deleted, listOf(name)))
                 }
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 emit(UiEvent.Message(DsR.string.playlist_delete_failed, listOf(readable(t))))
             }
         }
@@ -388,6 +449,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                     )
                 }
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 emit(UiEvent.Message(DsR.string.error_generic, listOf(readable(t))))
             }
         }
@@ -403,6 +465,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                     emit(UiEvent.Message(DsR.string.playlist_remove_track, listOf(title)))
                 }
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 emit(UiEvent.Message(DsR.string.error_generic, listOf(readable(t))))
             }
         }
@@ -421,6 +484,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                     emit(UiEvent.Message(DsR.string.playlist_removed_count, listOf(removed)))
                 }
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 emit(UiEvent.Message(DsR.string.error_generic, listOf(readable(t))))
             }
         }
@@ -441,6 +505,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                     ),
                 )
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 emit(UiEvent.Message(DsR.string.error_generic, listOf(readable(t))))
             }
         }
@@ -462,6 +527,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                     ),
                 )
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 emit(UiEvent.Message(DsR.string.error_generic, listOf(readable(t))))
             }
         }
@@ -474,6 +540,7 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
                 loadNow()
                 emit(UiEvent.Message(DsR.string.recent_cleared))
             } catch (t: Throwable) {
+                t.rethrowIfCancelled()
                 emit(UiEvent.Message(DsR.string.error_generic, listOf(readable(t))))
             }
         }
@@ -495,9 +562,16 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
             hasSidecarLrc = inspection.hasSidecarLrc,
             editability = mapEditability(inspection.editability),
             inTree = inspection.inTree,
-            localSourceLabel = null,
-            lyrics = track.lyrics,
+            localSourceLabel = inspection.localSourceLabel,
+            lyricsSource = mapLyricsSource(inspection.lyricsSource),
+            lyrics = inspection.lyrics ?: track.lyrics,
         )
+    }
+
+    private fun mapLyricsSource(source: LibLyricsSource): LyricsSourceUi = when (source) {
+        LibLyricsSource.SIDECAR_LRC -> LyricsSourceUi.SIDECAR_LRC
+        LibLyricsSource.EMBEDDED -> LyricsSourceUi.EMBEDDED
+        LibLyricsSource.NONE -> LyricsSourceUi.NONE
     }
 
     private fun mapEditability(editability: LibTrackEditability): TrackEditability =
@@ -510,25 +584,47 @@ class AppViewModel(private val gateway: LibraryGateway) : ViewModel() {
             LibTrackEditability.MISSING -> TrackEditability.MISSING
         }
 
-    fun saveTags(trackId: String, edit: TrackTagEdit, onResult: (TagSaveOutcome) -> Unit) {
+    fun saveTags(
+        trackId: String,
+        edit: TrackTagEdit,
+        onResult: (TagSaveOutcome) -> Unit = {},
+    ) {
+        if (_state.value.savingTagTrackId != null) return
+        _state.update { it.copy(savingTagTrackId = trackId, tagSaveError = null) }
         viewModelScope.launch {
             try {
                 gateway.editTags(trackId, edit)
                 loadNow()
+                _state.update { it.copy(savingTagTrackId = null) }
                 onResult(TagSaveOutcome.Saved)
                 emit(UiEvent.Message(DsR.string.tag_saved))
             } catch (t: Throwable) {
-                onResult(TagSaveOutcome.Failed(readable(t)))
+                t.rethrowIfCancelled()
+                val detail = readable(t)
+                _state.update { it.copy(savingTagTrackId = null, tagSaveError = detail) }
+                onResult(TagSaveOutcome.Failed(detail))
             }
         }
     }
 
+    /** Clear the tag editor error banner (user edits the form or retries). */
+    fun clearTagSaveError() {
+        if (_state.value.tagSaveError != null) {
+            _state.update { it.copy(tagSaveError = null) }
+        }
+    }
+
     companion object {
-        fun factory(gateway: LibraryGateway): ViewModelProvider.Factory = viewModelFactory {
-            initializer { AppViewModel(gateway) }
+        fun factory(
+            application: Application,
+            gateway: LibraryGateway,
+        ): ViewModelProvider.Factory = viewModelFactory {
+            initializer { AppViewModel(application, gateway) }
         }
 
-        fun androidFactory(context: android.content.Context): ViewModelProvider.Factory =
-            factory(AndroidLibraryGateway(context))
+        fun androidFactory(context: android.content.Context): ViewModelProvider.Factory {
+            val app = context.applicationContext as Application
+            return factory(app, AndroidLibraryGateway(app))
+        }
     }
 }

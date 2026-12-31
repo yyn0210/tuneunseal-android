@@ -49,6 +49,16 @@ enum class TrackEditability {
     MISSING,
 }
 
+/** Where the lyrics currently attached to a track come from. */
+enum class LyricsSource {
+    /** Non-blank same-name `.lrc` sidecar (takes priority over embedded lyrics). */
+    SIDECAR_LRC,
+    /** Inline tag/platform lyrics (no non-blank sidecar). */
+    EMBEDDED,
+    /** No lyrics at all. */
+    NONE,
+}
+
 /** Read-only track details for the tag editor and details dialog. */
 data class TrackInspection(
     val trackId: String,
@@ -60,4 +70,10 @@ data class TrackInspection(
     val editability: TrackEditability = TrackEditability.EDITABLE,
     /** True when the track lives under a registered SAF tree root (vs single-file import). */
     val inTree: Boolean = false,
+    /** Display name of the registered local folder root, or null for single-file imports. */
+    val localSourceLabel: String? = null,
+    /** Data-layer classification of the current lyrics source. */
+    val lyricsSource: LyricsSource = LyricsSource.NONE,
+    /** Current lyrics text (sidecar or embedded), if any. */
+    val lyrics: String? = null,
 )

@@ -4,7 +4,10 @@ import com.janeluo.tuneunseal.designsystem.model.ImportReason
 import com.janeluo.tuneunseal.designsystem.model.ImportResultUi
 import com.janeluo.tuneunseal.library.M3uImportOutcome
 import com.janeluo.tuneunseal.library.M3uSkipReason
+import com.janeluo.tuneunseal.library.ScanIssue
+import com.janeluo.tuneunseal.library.ScanIssueKind
 import com.janeluo.tuneunseal.library.ScanReport
+import com.janeluo.tuneunseal.library.ScanSkipReason
 import com.janeluo.tuneunseal.model.LibraryData
 import com.janeluo.tuneunseal.model.Playlist
 import com.janeluo.tuneunseal.model.Track
@@ -23,16 +26,27 @@ class ImportResultMappingTest {
     )
 
     @Test
-    fun scan_report_maps_skipped_and_failed_reasons() {
+    fun scan_report_maps_structured_skipped_and_failed_reasons() {
         val report = ScanReport(
             tracks = listOf(track("a"), track("b")),
-            skipped = 5,
+            skipped = 4,
             errors = listOf(
                 "不支持的加密音频格式：x.ncm",
                 "不支持的加密音频格式：y.kgm",
                 "文件不存在：z.mp3",
                 "无法持久化文件访问权限：w.mp3",
-                "读取音频标签失败：bad.mp3",
+                "读取目录失败：bad",
+            ),
+            issues = listOf(
+                ScanIssue(ScanIssueKind.ENCRYPTED_FORMAT, "不支持的加密音频格式：x.ncm"),
+                ScanIssue(ScanIssueKind.ENCRYPTED_FORMAT, "不支持的加密音频格式：y.kgm"),
+                ScanIssue(ScanIssueKind.FILE_MISSING, "文件不存在：z.mp3"),
+                ScanIssue(ScanIssueKind.PERMISSION_DENIED, "无法持久化文件访问权限：w.mp3"),
+                ScanIssue(ScanIssueKind.READ_DIR_FAILED, "读取目录失败：bad"),
+            ),
+            skippedReasons = mapOf(
+                ScanSkipReason.ENCRYPTED_FORMAT to 2,
+                ScanSkipReason.UNSUPPORTED_FORMAT to 2,
             ),
         )
         val ui = ImportResultMapping.fromScan(7L, report)
@@ -40,12 +54,12 @@ class ImportResultMappingTest {
         assertEquals(ImportResultUi.Kind.SCAN, ui.kind)
         assertFalse(ui.isError)
         assertEquals(2, ui.imported)
-        assertEquals(5, ui.skipped)
+        assertEquals(4, ui.skipped)
         assertEquals(3, ui.failed)
         val skipped = ui.skippedReasons.associate { it.reason to it.count }
         assertEquals(2, skipped[ImportReason.ENCRYPTED_FORMAT])
-        // skipped total (5) minus encrypted (2) minus missing (1) minus permission (1) = 1 unsupported
-        assertEquals(1, skipped[ImportReason.UNSUPPORTED_FORMAT])
+        assertEquals(2, skipped[ImportReason.UNSUPPORTED_FORMAT])
+        assertEquals(ui.skipped, ui.skippedReasons.sumOf { it.count })
         val failed = ui.failureReasons.associate { it.reason to it.count }
         assertEquals(1, failed[ImportReason.MISSING_FILE])
         assertEquals(1, failed[ImportReason.PERMISSION_DENIED])
@@ -68,12 +82,47 @@ class ImportResultMappingTest {
         val report = ScanReport(
             tracks = emptyList(),
             skipped = 0,
-            errors = listOf("文件不存在：a.mp3", "文件不存在：b.mp3"),
+            issues = listOf(
+                ScanIssue(ScanIssueKind.FILE_MISSING, "文件不存在：a.mp3"),
+                ScanIssue(ScanIssueKind.FILE_MISSING, "文件不存在：b.mp3"),
+            ),
         )
         val ui = ImportResultMapping.fromScan(2L, report)
         assertTrue(ui.skippedReasons.isEmpty())
         assertEquals(listOf(ImportReason.MISSING_FILE to 2), ui.failureReasons.map { it.reason to it.count })
         assertEquals(2, ui.failed)
+    }
+
+    @Test
+    fun scan_report_encrypted_issues_only_count_as_skipped_not_failed() {
+        val report = ScanReport(
+            tracks = emptyList(),
+            skipped = 1,
+            issues = listOf(ScanIssue(ScanIssueKind.ENCRYPTED_FORMAT, "ignored text")),
+            skippedReasons = mapOf(ScanSkipReason.ENCRYPTED_FORMAT to 1),
+        )
+        val ui = ImportResultMapping.fromScan(3L, report)
+        assertEquals(0, ui.failed)
+        assertTrue(ui.failureReasons.isEmpty())
+        assertEquals(listOf(ImportReason.ENCRYPTED_FORMAT to 1), ui.skippedReasons.map { it.reason to it.count })
+    }
+
+    @Test
+    fun scan_report_does_not_depend_on_localized_message_prefixes() {
+        val report = ScanReport(
+            tracks = emptyList(),
+            skipped = 0,
+            issues = listOf(
+                ScanIssue(ScanIssueKind.READ_DIR_FAILED, "完全不同的英文消息"),
+                ScanIssue(ScanIssueKind.PERMISSION_DENIED, "denied"),
+            ),
+        )
+        val ui = ImportResultMapping.fromScan(4L, report)
+        assertEquals(2, ui.failed)
+        assertEquals(
+            mapOf(ImportReason.READ_FAILED to 1, ImportReason.PERMISSION_DENIED to 1),
+            ui.failureReasons.associate { it.reason to it.count },
+        )
     }
 
     @Test
@@ -119,54 +168,20 @@ class ImportResultMappingTest {
         assertEquals(mapped.size, mapped.distinct().size)
         assertEquals(ImportReason.POSIX_PATH, ImportResultMapping.mapM3uReason(M3uSkipReason.POSIX_PATH))
         assertEquals(ImportReason.UNSUPPORTED_FORMAT, ImportResultMapping.mapM3uReason(M3uSkipReason.UNSUPPORTED_FORMAT))
+        assertEquals(ImportReason.ENCRYPTED_FORMAT, ImportResultMapping.mapM3uReason(M3uSkipReason.ENCRYPTED_FORMAT))
         assertEquals(ImportReason.READ_FAILED, ImportResultMapping.mapM3uReason(M3uSkipReason.READ_FAILED))
     }
 
     @Test
     fun error_result_carries_kind_and_detail() {
-        val scan = ImportResultMapping.fromError(11L, ImportResultUi.Kind.SCAN, "权限被拒绝")
+        val scan = ImportResultMapping.fromError(11L, ImportResultUi.Kind.SCAN, "permission denied")
         assertTrue(scan.isError)
-        assertEquals("权限被拒绝", scan.errorMessage)
+        assertEquals("permission denied", scan.errorMessage)
         assertEquals(ImportResultUi.Kind.SCAN, scan.kind)
-        val m3u = ImportResultMapping.fromError(12L, ImportResultUi.Kind.M3U, "解析失败")
+        val m3u = ImportResultMapping.fromError(12L, ImportResultUi.Kind.M3U, "parse failed")
         assertTrue(m3u.isError)
         assertEquals(ImportResultUi.Kind.M3U, m3u.kind)
-        assertEquals("解析失败", m3u.errorMessage)
+        assertEquals("parse failed", m3u.errorMessage)
         assertEquals(0, m3u.imported)
-    }
-
-    @Test
-    fun encrypted_single_file_selection_shifts_unsupported_reason() {
-        val base = ImportResultMapping.fromScan(
-            1L,
-            ScanReport(tracks = emptyList(), skipped = 3, errors = emptyList()),
-        )
-        assertEquals(
-            listOf(ImportReason.UNSUPPORTED_FORMAT to 3),
-            base.skippedReasons.map { it.reason to it.count },
-        )
-        val adjusted = ImportResultMapping.adjustEncryptedSelection(base, 2)
-        val map = adjusted.skippedReasons.associate { it.reason to it.count }
-        assertEquals(2, map[ImportReason.ENCRYPTED_FORMAT])
-        assertEquals(1, map[ImportReason.UNSUPPORTED_FORMAT])
-        assertEquals(3, adjusted.skipped)
-
-        // More encrypted selections than skipped entries never creates counts.
-        val clamped = ImportResultMapping.adjustEncryptedSelection(base, 5)
-        val clampedMap = clamped.skippedReasons.associate { it.reason to it.count }
-        assertEquals(3, clampedMap[ImportReason.ENCRYPTED_FORMAT])
-        assertEquals(null, clampedMap[ImportReason.UNSUPPORTED_FORMAT])
-
-        // Existing encrypted reason counter is merged; zero selection is a no-op.
-        val withEncrypted = base.copy(
-            skippedReasons = listOf(
-                com.janeluo.tuneunseal.designsystem.model.ReasonCount(ImportReason.ENCRYPTED_FORMAT, 1),
-                com.janeluo.tuneunseal.designsystem.model.ReasonCount(ImportReason.UNSUPPORTED_FORMAT, 2),
-            ),
-        )
-        val merged = ImportResultMapping.adjustEncryptedSelection(withEncrypted, 1)
-        assertEquals(2, merged.skippedReasons.first { it.reason == ImportReason.ENCRYPTED_FORMAT }.count)
-        assertEquals(1, merged.skippedReasons.first { it.reason == ImportReason.UNSUPPORTED_FORMAT }.count)
-        assertEquals(base, ImportResultMapping.adjustEncryptedSelection(base, 0))
     }
 }

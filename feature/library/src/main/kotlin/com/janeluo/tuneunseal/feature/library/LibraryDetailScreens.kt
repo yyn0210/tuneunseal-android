@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
@@ -40,6 +41,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.janeluo.tuneunseal.core.designsystem.R
 import com.janeluo.tuneunseal.designsystem.component.AlbumCard
+import com.janeluo.tuneunseal.designsystem.component.CenteredContent
 import com.janeluo.tuneunseal.designsystem.component.ConfirmDialog
 import com.janeluo.tuneunseal.designsystem.component.CoverArt
 import com.janeluo.tuneunseal.designsystem.component.EmptyState
@@ -60,11 +64,37 @@ import com.janeluo.tuneunseal.designsystem.component.SectionHeader
 import com.janeluo.tuneunseal.designsystem.component.SkeletonRow
 import com.janeluo.tuneunseal.designsystem.component.TrackRow
 import com.janeluo.tuneunseal.designsystem.component.TrackSelectionState
+import com.janeluo.tuneunseal.designsystem.component.pageHorizontalPadding
 import com.janeluo.tuneunseal.designsystem.component.rememberTrackSelectionState
 import com.janeluo.tuneunseal.designsystem.component.totalDurationLabel
 import com.janeluo.tuneunseal.designsystem.model.AlbumUiModel
 import com.janeluo.tuneunseal.designsystem.model.ArtistUiModel
+import com.janeluo.tuneunseal.designsystem.model.HistoryGroup
+import com.janeluo.tuneunseal.designsystem.model.HistorySection
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
+
+/** Prune stale selected ids, report selection activity to the shell, reset on dispose. */
+@Composable
+private fun SelectionLifecycle(
+    selection: TrackSelectionState,
+    validIds: Collection<String>,
+    onSelectionActiveChange: (Boolean) -> Unit,
+) {
+    val validSet = remember(validIds) { validIds.toHashSet() }
+    LaunchedEffect(validSet) { selection.retain(validSet) }
+    LaunchedEffect(selection.isActive) { onSelectionActiveChange(selection.isActive) }
+    DisposableEffect(Unit) { onDispose { onSelectionActiveChange(false) } }
+}
+
+@Composable
+private fun historyGroupLabel(group: HistoryGroup): String = stringResource(
+    when (group) {
+        HistoryGroup.TODAY -> R.string.history_group_today
+        HistoryGroup.YESTERDAY -> R.string.history_group_yesterday
+        HistoryGroup.THIS_WEEK -> R.string.history_group_this_week
+        HistoryGroup.EARLIER -> R.string.history_group_earlier
+    },
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,8 +113,16 @@ private fun DetailTopBar(
         SelectionTopAppBar(
             selectedCount = selection.selectedIds.size,
             onClose = { selection.clear() },
-            onAddToPlaylist = { onBatchAddToPlaylist(selection.selectedIds.toList()) },
-            onFavorite = { onBatchToggleFavorite(selection.selectedIds.toList()) },
+            onAddToPlaylist = {
+                val ids = selection.selectedIds.toList()
+                selection.clear()
+                onBatchAddToPlaylist(ids)
+            },
+            onFavorite = {
+                val ids = selection.selectedIds.toList()
+                selection.clear()
+                onBatchToggleFavorite(ids)
+            },
             favoriteSelected = allFavorite,
             onSelectAll = { selection.select(allTracks.map { it.id }) },
             onDeselectAll = { selection.clear() },
@@ -122,9 +160,12 @@ fun AlbumDetailScreen(
     onOpenTrack: (TrackUiModel) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
+    onSelectionActiveChange: (Boolean) -> Unit,
 ) {
     val selection = rememberTrackSelectionState()
     val tracks = album?.tracks.orEmpty()
+    val pagePadding = pageHorizontalPadding()
+    SelectionLifecycle(selection, tracks.map { it.id }, onSelectionActiveChange)
     BackHandler(enabled = selection.isActive) { selection.clear() }
     Scaffold(
         topBar = {
@@ -161,17 +202,16 @@ fun AlbumDetailScreen(
                 onPrimary = onBack,
                 modifier = Modifier.padding(padding),
             )
-            else -> LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
+            else -> CenteredContent(modifier = Modifier.padding(padding)) {
+              LazyColumn(
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 item(key = "header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = pagePadding, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CoverArt(seed = album.name, size = 160.dp, icon = Icons.Rounded.Album)
@@ -233,6 +273,7 @@ fun AlbumDetailScreen(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -249,9 +290,12 @@ fun ArtistDetailScreen(
     onOpenTrack: (TrackUiModel) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
+    onSelectionActiveChange: (Boolean) -> Unit,
 ) {
     val selection = rememberTrackSelectionState()
     val tracks = artist?.tracks.orEmpty()
+    val pagePadding = pageHorizontalPadding()
+    SelectionLifecycle(selection, tracks.map { it.id }, onSelectionActiveChange)
     BackHandler(enabled = selection.isActive) { selection.clear() }
     Scaffold(
         topBar = {
@@ -282,16 +326,15 @@ fun ArtistDetailScreen(
                 modifier = Modifier.padding(padding),
             )
             artist == null -> EmptyState(
-                icon = Icons.Rounded.Album,
+                icon = Icons.Rounded.Person,
                 title = stringResource(R.string.artist_detail_empty),
                 primaryLabel = stringResource(R.string.action_back),
                 onPrimary = onBack,
                 modifier = Modifier.padding(padding),
             )
-            else -> LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
+            else -> CenteredContent(modifier = Modifier.padding(padding)) {
+              LazyColumn(
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 item(key = "header") {
@@ -304,7 +347,7 @@ fun ArtistDetailScreen(
                         CoverArt(
                             seed = artist.name,
                             size = 96.dp,
-                            icon = Icons.Rounded.Album,
+                            icon = Icons.Rounded.Person,
                             circular = true,
                         )
                         Spacer(Modifier.height(12.dp))
@@ -356,7 +399,7 @@ fun ArtistDetailScreen(
                 if (tracks.isEmpty()) {
                     item(key = "empty") {
                         EmptyState(
-                            icon = Icons.Rounded.Album,
+                            icon = Icons.Rounded.Person,
                             title = stringResource(R.string.artist_detail_empty),
                         )
                     }
@@ -379,13 +422,14 @@ fun ArtistDetailScreen(
                     }
                 }
             }
+            }
         }
     }
 }
 
 @Composable
 fun RecentScreen(
-    tracks: List<TrackUiModel>,
+    sections: List<HistorySection>,
     loading: Boolean,
     loadError: Boolean,
     onBack: () -> Unit,
@@ -395,10 +439,14 @@ fun RecentScreen(
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onClearHistory: () -> Unit,
+    onSelectionActiveChange: (Boolean) -> Unit,
 ) {
     val selection = rememberTrackSelectionState()
     var menuOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    val tracks = remember(sections) { sections.flatMap { it.tracks } }
+    val pagePadding = pageHorizontalPadding()
+    SelectionLifecycle(selection, tracks.map { it.id }, onSelectionActiveChange)
     BackHandler(enabled = selection.isActive) { selection.clear() }
     if (confirmClear) {
         ConfirmDialog(
@@ -469,30 +517,32 @@ fun RecentScreen(
                     .padding(padding)
                     .fillMaxWidth(),
             )
-            else -> LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                item(key = "group") {
-                    SectionHeader(title = stringResource(R.string.recent_group))
-                }
-                items(tracks, key = { it.id }) { track ->
-                    TrackRow(
-                        track = track,
-                        selected = if (selection.isActive) selection.isSelected(track.id) else null,
-                        onClick = {
-                            if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
-                        },
-                        onLongClick = {
-                            if (selection.isActive) selection.toggle(track.id) else {
-                                selection.clear()
-                                selection.toggle(track.id)
-                            }
-                        },
-                        onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
-                    )
+            else -> CenteredContent(modifier = Modifier.padding(padding)) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    sections.forEach { section ->
+                        item(key = "group_${section.group}") {
+                            SectionHeader(title = historyGroupLabel(section.group))
+                        }
+                        items(section.tracks, key = { it.id }) { track ->
+                            TrackRow(
+                                track = track,
+                                selected = if (selection.isActive) selection.isSelected(track.id) else null,
+                                onClick = {
+                                    if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
+                                },
+                                onLongClick = {
+                                    if (selection.isActive) selection.toggle(track.id) else {
+                                        selection.clear()
+                                        selection.toggle(track.id)
+                                    }
+                                },
+                                onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -511,8 +561,11 @@ fun FavoritesScreen(
     onOpenTrack: (TrackUiModel) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
+    onSelectionActiveChange: (Boolean) -> Unit,
 ) {
     val selection = rememberTrackSelectionState()
+    val pagePadding = pageHorizontalPadding()
+    SelectionLifecycle(selection, tracks.map { it.id }, onSelectionActiveChange)
     BackHandler(enabled = selection.isActive) { selection.clear() }
     Scaffold(
         topBar = {
@@ -552,39 +605,43 @@ fun FavoritesScreen(
                     .padding(padding)
                     .fillMaxWidth(),
             )
-            else -> LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                item(key = "overview") {
-                    Text(
-                        text = stringResource(
-                            R.string.favorites_overview,
-                            tracks.size,
-                            totalDurationLabel(tracks.sumOf { it.durationMs }),
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-                items(tracks, key = { it.id }) { track ->
-                    TrackRow(
-                        track = track,
-                        selected = if (selection.isActive) selection.isSelected(track.id) else null,
-                        onClick = {
-                            if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
-                        },
-                        onLongClick = {
-                            if (selection.isActive) selection.toggle(track.id) else {
-                                selection.clear()
-                                selection.toggle(track.id)
-                            }
-                        },
-                        onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
-                    )
+            else -> CenteredContent(modifier = Modifier.padding(padding)) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = pagePadding,
+                        end = pagePadding,
+                        bottom = 16.dp,
+                    ),
+                ) {
+                    item(key = "overview") {
+                        Text(
+                            text = stringResource(
+                                R.string.favorites_overview,
+                                tracks.size,
+                                totalDurationLabel(tracks.sumOf { it.durationMs }),
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                    items(tracks, key = { it.id }) { track ->
+                        TrackRow(
+                            track = track,
+                            selected = if (selection.isActive) selection.isSelected(track.id) else null,
+                            onClick = {
+                                if (selection.isActive) selection.toggle(track.id) else onOpenTrack(track)
+                            },
+                            onLongClick = {
+                                if (selection.isActive) selection.toggle(track.id) else {
+                                    selection.clear()
+                                    selection.toggle(track.id)
+                                }
+                            },
+                            onMore = if (selection.isActive) null else ({ onOpenTrack(track) }),
+                        )
+                    }
                 }
             }
         }

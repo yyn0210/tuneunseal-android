@@ -217,6 +217,45 @@ class AndroidSafDocumentIo(
 
     override fun isDirectory(uri: String): Boolean = queryDoc(uri)?.isDirectory ?: false
 
+    /**
+     * Query `OpenableColumns.SIZE` / `DocumentsContract.Document.COLUMN_SIZE`
+     * for the document, falling back to the asset file descriptor length when
+     * the provider does not report a column value. Never throws.
+     */
+    override fun sizeBytes(uri: String): Long? {
+        val target = try {
+            Uri.parse(normalize(uri))
+        } catch (_: Exception) {
+            return null
+        }
+        val columns = listOf(
+            DocumentsContract.Document.COLUMN_SIZE,
+            android.provider.OpenableColumns.SIZE,
+        )
+        for (column in columns) {
+            try {
+                resolver.query(target, arrayOf(column), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val sizeIndex = cursor.getColumnIndex(column)
+                        if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                            val size = cursor.getLong(sizeIndex)
+                            if (size >= 0L) return size
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Provider may reject this projection; try the next column.
+            }
+        }
+        return try {
+            resolver.openAssetFileDescriptor(target, "r")?.use { afd ->
+                if (afd.length >= 0L) afd.length else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override fun listChildren(dirUri: String): List<DocEntry> {
         val normalizedDir = normalize(dirUri)
         val dir = Uri.parse(normalizedDir)

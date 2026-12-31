@@ -86,13 +86,27 @@ class LibraryManager internal constructor(
      * scan report (tracks, skipped count, encrypted/skip/error messages).
      */
     fun addTree(treeUri: String, requestWrite: Boolean = true): Future<ScanReport> = submit {
-        permissions.persistTreePermission(treeUri, requestWrite)
+        val persisted = try {
+            permissions.persistTreePermission(treeUri, requestWrite)
+        } catch (_: Exception) {
+            false
+        }
         docIo.registerTreeRoot(treeUri)
         store.jsonStore.locked {
             val library = store.loadLibrary()
             val change = engine.addRoot(library, treeUri)
             store.saveLibrary(change.library)
-            change.report
+            val report = change.report
+            if (persisted) {
+                report
+            } else {
+                val message = "无法持久化文件夹访问权限：$treeUri"
+                val issue = ScanIssue(ScanIssueKind.PERMISSION_DENIED, message)
+                report.copy(
+                    errors = listOf(message) + report.errors,
+                    issues = listOf(issue) + report.issues,
+                )
+            }
         }
     }
 
@@ -109,8 +123,7 @@ class LibraryManager internal constructor(
             val library = store.loadLibrary()
             registerPersistedRoots(library)
             val permitted = ArrayList<String>()
-            val persistErrors = ArrayList<String>()
-            var persistSkipped = 0
+            val persistIssues = ArrayList<ScanIssue>()
             for (uri in uris) {
                 val name = try {
                     docIo.displayName(docIo.canonicalUri(uri))
@@ -135,19 +148,25 @@ class LibraryManager internal constructor(
                 } else if (permissions.persistDocumentPermission(uri)) {
                     permitted.add(uri)
                 } else {
-                    persistSkipped += 1
-                    persistErrors.add("无法持久化文件访问权限：$uri")
+                    // Permission failures are failures (not skips) so the result
+                    // panel never double-counts one file in skipped and failed.
+                    persistIssues.add(
+                        ScanIssue(
+                            ScanIssueKind.PERMISSION_DENIED,
+                            "无法持久化文件访问权限：$uri",
+                        ),
+                    )
                 }
             }
             val change = engine.addFiles(library, permitted)
             store.saveLibrary(change.library)
             val report = change.report
-            if (persistErrors.isEmpty()) {
+            if (persistIssues.isEmpty()) {
                 report
             } else {
                 report.copy(
-                    skipped = report.skipped + persistSkipped,
-                    errors = persistErrors + report.errors,
+                    errors = persistIssues.map { it.message } + report.errors,
+                    issues = persistIssues + report.issues,
                 )
             }
         }
@@ -282,6 +301,14 @@ class LibraryManager internal constructor(
         if (oldId in history) {
             store.saveHistory(history.map { if (it == oldId) newId else it }.distinct())
         }
+        val historyTimes = store.loadHistoryTimes()
+        if (oldId in historyTimes) {
+            val updated = LinkedHashMap<String, Long>()
+            for ((key, value) in historyTimes) {
+                if (key == oldId) updated[newId] = value else updated[key] = value
+            }
+            store.saveHistoryTimes(updated)
+        }
         val session = store.loadSession()
         if (session.queue.any { it.id == oldId }) {
             val updatedQueue = session.queue.map { item ->
@@ -400,7 +427,24 @@ class LibraryManager internal constructor(
      * Tags can only be written inside an authorized tree (M1-B atomic
      * replacement needs the parent document).
      */
-    fun editability(track: Track, roots: List<String> = store.loadLibrary().roots): TrackEditability {
+    /**
+     * Precompute which roots currently hold persisted write grants so callers
+     * classifying many tracks (e.g. a library load) query the permission IPC
+     * once per root instead of once per track.
+     */
+    fun writeGrantedRoots(roots: List<String>): Set<String> = roots.filterTo(LinkedHashSet()) { root ->
+        try {
+            permissions.hasPersistedWrite(root)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun editability(
+        track: Track,
+        roots: List<String> = store.loadLibrary().roots,
+        writeGrantedRoots: Set<String>? = null,
+    ): TrackEditability {
         val canonical = try {
             docIo.canonicalUri(track.path)
         } catch (_: Exception) {
@@ -409,9 +453,17 @@ class LibraryManager internal constructor(
         val ext = track.format.ifBlank { pathExtension(canonical) }
         if (isEncryptedAudioExtension(ext)) return TrackEditability.ENCRYPTED_FORMAT
         if (!TagWriter.isWritableExtension(ext)) return TrackEditability.UNSUPPORTED_FORMAT
+        val exists = try {
+            docIo.exists(canonical)
+        } catch (_: Exception) {
+            false
+        }
+        if (!exists) return TrackEditability.MISSING
         val root = roots.firstOrNull { LibraryEngine.isUnderRoot(canonical, it) }
             ?: return TrackEditability.NOT_IN_TREE
-        if (!permissions.hasPersistedWrite(root)) return TrackEditability.READ_ONLY_GRANT
+        val hasWrite = writeGrantedRoots?.contains(root)
+            ?: permissions.hasPersistedWrite(root)
+        if (!hasWrite) return TrackEditability.READ_ONLY_GRANT
         return TrackEditability.EDITABLE
     }
 
@@ -433,6 +485,7 @@ class LibraryManager internal constructor(
         }
         val format = track.format.ifBlank { pathExtension(fileName) }
         var hasLrc = false
+        var sidecarLyrics: String? = null
         val parent = try {
             docIo.parentOf(canonical)
         } catch (_: Exception) {
@@ -440,21 +493,54 @@ class LibraryManager internal constructor(
         }
         if (parent != null) {
             val lrcName = stemOfName(fileName) + ".lrc"
-            hasLrc = try {
-                docIo.findChild(parent, lrcName)?.isDirectory == false
+            val sidecarEntry = try {
+                docIo.findChild(parent, lrcName)?.takeIf { !it.isDirectory }
             } catch (_: Exception) {
-                false
+                null
+            }
+            if (sidecarEntry != null) {
+                hasLrc = true
+                sidecarLyrics = try {
+                    val bytes = docIo.readBytes(sidecarEntry.uri)
+                    val text = bytes.decodeUtf8OrNull(0, bytes.size)
+                    text?.takeIf { it.trim().isNotEmpty() }
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
         val roots = store.loadLibrary().roots
+        val root = roots.firstOrNull { LibraryEngine.isUnderRoot(canonical, it) }
+        val localSourceLabel = root?.let { rootUri ->
+            try {
+                docIo.displayName(rootUri)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val lyrics = sidecarLyrics ?: track.lyrics?.takeIf { it.trim().isNotEmpty() }
+        val lyricsSource = when {
+            sidecarLyrics != null -> LyricsSource.SIDECAR_LRC
+            !track.lyrics.isNullOrBlank() -> LyricsSource.EMBEDDED
+            else -> LyricsSource.NONE
+        }
+        val sizeBytes = try {
+            docIo.sizeBytes(canonical)
+        } catch (_: Exception) {
+            null
+        }
         return TrackInspection(
             trackId = track.id,
             fileName = fileName,
             format = format,
             durationMs = track.durationMs,
+            sizeBytes = sizeBytes,
             hasSidecarLrc = hasLrc,
             editability = editability(track, roots),
-            inTree = roots.any { LibraryEngine.isUnderRoot(canonical, it) },
+            inTree = root != null,
+            localSourceLabel = localSourceLabel,
+            lyricsSource = lyricsSource,
+            lyrics = lyrics,
         )
     }
 

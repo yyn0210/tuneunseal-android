@@ -150,12 +150,40 @@ class Store(val jsonStore: JsonStore) {
         jsonStore.write("history.json", ModelJson.encodeStringArray(history))
     }
 
-    /** Record a play and persist the newest-first, deduplicated, capped history. */
-    fun recordHistory(trackId: String): Unit = jsonStore.locked {
-        val history = loadHistory().toMutableList()
-        PlaylistLogic.recordHistory(history, trackId)
-        saveHistory(history)
+    /**
+     * Optional Android extension file `history_times.json`
+     * (`track_id -> last played epoch ms`). `history.json` remains the
+     * desktop-compatible ordered ID array; entries without a timestamp are
+     * grouped as "Earlier" by the UI.
+     */
+    fun loadHistoryTimes(): Map<String, Long> = jsonStore.read(
+        "history_times.json",
+        { ModelJson.decodeHistoryTimes(it) },
+        { emptyMap() },
+    )
+
+    fun saveHistoryTimes(times: Map<String, Long>) {
+        jsonStore.write("history_times.json", ModelJson.encodeHistoryTimes(times))
     }
+
+    /**
+     * Record a play and persist the newest-first, deduplicated, capped history
+     * plus its replay timestamp (pruning timestamps for evicted tracks).
+     */
+    fun recordHistory(trackId: String, atMs: Long = System.currentTimeMillis()): Unit =
+        jsonStore.locked {
+            val history = loadHistory().toMutableList()
+            PlaylistLogic.recordHistory(history, trackId)
+            saveHistory(history)
+            val kept = history.toSet()
+            val times = loadHistoryTimes().filterKeys { it in kept }.toMutableMap()
+            if (atMs > 0L) {
+                times[trackId] = atMs
+            } else {
+                times.remove(trackId)
+            }
+            saveHistoryTimes(times)
+        }
 
     // -----------------------------------------------------------------------
     // session.json

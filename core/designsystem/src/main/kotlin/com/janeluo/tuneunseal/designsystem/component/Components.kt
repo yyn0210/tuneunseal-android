@@ -4,6 +4,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -43,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,12 +56,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,7 +78,9 @@ import com.janeluo.tuneunseal.designsystem.format.Formatters
 import com.janeluo.tuneunseal.designsystem.model.AlbumUiModel
 import com.janeluo.tuneunseal.designsystem.model.ArtistUiModel
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
-import com.janeluo.tuneunseal.designsystem.model.subtitle
+import com.janeluo.tuneunseal.model.PlaylistLogic
+import com.janeluo.tuneunseal.model.PlaylistNameError
+import com.janeluo.tuneunseal.designsystem.theme.TabularNumberStyle
 import com.janeluo.tuneunseal.designsystem.theme.TuneUnsealDimens
 import com.janeluo.tuneunseal.designsystem.theme.TuneUnsealThemeExt
 import androidx.compose.ui.res.stringResource
@@ -163,16 +175,29 @@ fun TrackRow(
     onMore: (() -> Unit)? = null,
 ) {
     val alpha = if (enabled) 1f else 0.5f
+    val interactionModifier = if (selected != null) {
+        Modifier
+            .toggleable(
+                value = selected,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = { onClick() },
+            )
+            .selectionState(selected)
+    } else {
+        Modifier.combinedClickable(
+            enabled = enabled,
+            role = Role.Button,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = TuneUnsealDimens.trackRowMinHeight)
-            .combinedClickable(
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+            .then(interactionModifier)
+            .semantics(mergeDescendants = true) {}
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -188,7 +213,7 @@ fun TrackRow(
         if (index != null) {
             Text(
                 text = index.toString(),
-                style = MaterialTheme.typography.labelMedium,
+                style = TabularNumberStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End,
                 modifier = Modifier
@@ -208,7 +233,7 @@ fun TrackRow(
                 maxLines = 1,
             )
             Text(
-                text = track.subtitle(),
+                text = track.localizedSubtitle(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
                 maxLines = 1,
@@ -225,7 +250,7 @@ fun TrackRow(
         } else if (showDuration) {
             Text(
                 text = Formatters.formatDuration(track.durationMs),
-                style = MaterialTheme.typography.labelMedium,
+                style = TabularNumberStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 8.dp),
             )
@@ -387,7 +412,11 @@ fun AlbumCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = stringResource(R.string.album_card_meta, album.artist, album.trackCount),
+            text = stringResource(
+                R.string.album_card_meta,
+                album.artist.ifBlank { stringResource(R.string.unknown_artist) },
+                album.trackCount,
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -448,6 +477,8 @@ fun EmptyState(
     onPrimary: (() -> Unit)? = null,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
+    primaryEnabled: Boolean = true,
+    secondaryEnabled: Boolean = true,
 ) {
     Column(
         modifier = modifier
@@ -481,13 +512,21 @@ fun EmptyState(
         }
         if (primaryLabel != null && onPrimary != null) {
             Spacer(Modifier.height(20.dp))
-            Button(onClick = onPrimary, modifier = Modifier.heightIn(min = 48.dp)) {
+            Button(
+                onClick = onPrimary,
+                enabled = primaryEnabled,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Text(primaryLabel)
             }
         }
         if (secondaryLabel != null && onSecondary != null) {
             Spacer(Modifier.height(4.dp))
-            TextButton(onClick = onSecondary, modifier = Modifier.heightIn(min = 48.dp)) {
+            TextButton(
+                onClick = onSecondary,
+                enabled = secondaryEnabled,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Text(secondaryLabel)
             }
         }
@@ -554,7 +593,9 @@ fun ErrorBanner(
         contentColor = content,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -595,7 +636,9 @@ fun InfoBanner(
         contentColor = extended.onWarningContainer,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -659,17 +702,40 @@ fun PlaylistNameDialog(
     externalError: String? = null,
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
-    var touched by remember { mutableStateOf(false) }
+    var touched by remember(initialName) { mutableStateOf(false) }
+    var confirmAttempted by remember(initialName) { mutableStateOf(false) }
+    // A new async error re-arms the message; editing the field clears it.
+    var externalVisible by remember(externalError) { mutableStateOf(externalError != null) }
+    val focusRequester = remember { FocusRequester() }
     val trimmed = name.trim()
-    val localError: String? = when {
-        trimmed.isEmpty() -> stringResource(R.string.playlist_name_empty)
-        trimmed.codePointCount(0, trimmed.length) > 60 -> stringResource(R.string.playlist_name_too_long, 60)
-        existingNames.any {
-            it != excludeName && it.trim().equals(trimmed, ignoreCase = true)
-        } -> stringResource(R.string.playlist_name_duplicate)
-        else -> null
+    // Single source of truth: data-layer rule + structured error code.
+    val localCode: PlaylistNameError? = remember(trimmed, existingNames, excludeName) {
+        PlaylistLogic.validatePlaylistNameAgainstNames(
+            existingNames = if (excludeName == null) {
+                existingNames
+            } else {
+                existingNames.toMutableList().also { it.remove(excludeName) }
+            },
+            name = trimmed,
+        )
     }
-    val error = localError ?: externalError
+    val localError: String? = localCode?.let { code ->
+        when (code) {
+            PlaylistNameError.EMPTY -> stringResource(R.string.playlist_name_empty)
+            PlaylistNameError.TOO_LONG -> stringResource(
+                R.string.playlist_name_too_long,
+                com.janeluo.tuneunseal.model.MAX_PLAYLIST_NAME_CHARS,
+            )
+            PlaylistNameError.DUPLICATE -> stringResource(R.string.playlist_name_duplicate)
+        }
+    }
+    val showLocal = localError != null && (touched || confirmAttempted)
+    val asyncError = externalError?.takeIf { externalVisible }
+    val visibleError: String? = if (showLocal) localError else asyncError
+    val counter = remember(trimmed) { PlaylistLogic.playlistNameLength(trimmed) }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
         title = { Text(title) },
@@ -680,35 +746,57 @@ fun PlaylistNameDialog(
                     onValueChange = {
                         name = it
                         touched = true
+                        externalVisible = false
                     },
                     label = { Text(stringResource(R.string.playlist_name_label)) },
                     singleLine = true,
                     enabled = !isSaving,
-                    isError = error != null && (touched || localError != null),
+                    isError = visibleError != null,
                     supportingText = {
                         Row(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = if (touched || localError != null) error.orEmpty() else "",
-                                modifier = Modifier.weight(1f),
+                                text = visibleError.orEmpty(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics {
+                                        if (visibleError != null) {
+                                            error(visibleError)
+                                            liveRegion = LiveRegionMode.Polite
+                                        }
+                                    },
                             )
                             Text(
                                 text = stringResource(
                                     R.string.playlist_name_counter,
-                                    trimmed.codePointCount(0, trimmed.length),
-                                    60,
+                                    counter,
+                                    com.janeluo.tuneunseal.model.MAX_PLAYLIST_NAME_CHARS,
                                 ),
                             )
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (!isSaving && localCode == null) onConfirm(trimmed) else confirmAttempted = true
+                        },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
                 )
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(trimmed) },
-                enabled = !isSaving && localError == null,
+                onClick = {
+                    if (localCode != null) confirmAttempted = true else onConfirm(trimmed)
+                },
+                enabled = !isSaving,
             ) {
+                if (isSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(confirmLabel)
             }
         },
@@ -834,4 +922,12 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
+}
+
+/** Localized "artist · album" subtitle; blank fields resolve to string resources. */
+@Composable
+fun TrackUiModel.localizedSubtitle(): String {
+    val artistLabel = artist.ifBlank { stringResource(R.string.unknown_artist) }
+    val albumLabel = album.ifBlank { stringResource(R.string.unknown_album) }
+    return "$artistLabel · $albumLabel"
 }

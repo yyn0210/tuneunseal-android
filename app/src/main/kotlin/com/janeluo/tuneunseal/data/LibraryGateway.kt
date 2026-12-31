@@ -25,6 +25,8 @@ data class LibrarySnapshot(
     val playlists: List<Playlist>,
     val favorites: List<String>,
     val history: List<String>,
+    /** Optional Android extension `history_times.json` (track id -> last played epoch ms). */
+    val historyTimes: Map<String, Long> = emptyMap(),
 )
 
 /**
@@ -39,7 +41,7 @@ interface LibraryGateway {
     suspend fun rescan(): ScanReport
     suspend fun importM3uDocument(uri: String): M3uImportOutcome
     suspend fun exportPlaylist(playlistId: String, targetUri: String)
-    fun suggestedExportFileName(playlistId: String): String
+    suspend fun suggestedExportFileName(playlistId: String): String
     suspend fun displayName(uri: String): String?
     suspend fun createPlaylist(name: String): Playlist
     suspend fun renamePlaylist(playlistId: String, newName: String): Playlist
@@ -51,6 +53,8 @@ interface LibraryGateway {
     suspend fun clearHistory()
     suspend fun inspectTrack(trackId: String): TrackInspection?
     suspend fun editTags(trackId: String, edit: TrackTagEdit): TagEditResult
+    /** Release background resources (called from ViewModel.onCleared). */
+    fun close() {}
 }
 
 /** Production gateway backed by app-private storage and SAF. */
@@ -72,12 +76,15 @@ class AndroidLibraryGateway(context: Context) : LibraryGateway {
     override suspend fun load(): LibrarySnapshot = withContext(Dispatchers.IO) {
         val library = store.loadLibrary()
         val roots = library.roots
+        val writeRoots = manager.writeGrantedRoots(roots)
         val editability = HashMap<String, TrackEditability>(library.tracks.size)
         for (track in library.tracks) {
             editability[track.id] = try {
-                manager.editability(track, roots)
+                manager.editability(track, roots, writeRoots)
             } catch (_: Exception) {
-                TrackEditability.EDITABLE
+                // Fail closed: an unreadable/unqueryable track must not be
+                // presented as editable when the check itself failed.
+                TrackEditability.MISSING
             }
         }
         LibrarySnapshot(
@@ -86,6 +93,7 @@ class AndroidLibraryGateway(context: Context) : LibraryGateway {
             playlists = store.loadPlaylists(),
             favorites = store.loadFavorites(),
             history = store.loadHistory(),
+            historyTimes = store.loadHistoryTimes(),
         )
     }
 
@@ -99,11 +107,14 @@ class AndroidLibraryGateway(context: Context) : LibraryGateway {
         await(manager.exportPlaylistToDocument(playlistId, targetUri))
     }
 
-    override fun suggestedExportFileName(playlistId: String): String = try {
-        manager.suggestedExportFileName(playlistId)
-    } catch (_: Exception) {
-        "playlist.m3u8"
-    }
+    override suspend fun suggestedExportFileName(playlistId: String): String =
+        withContext(Dispatchers.IO) {
+            try {
+                manager.suggestedExportFileName(playlistId)
+            } catch (_: Exception) {
+                "playlist.m3u8"
+            }
+        }
 
     override suspend fun displayName(uri: String): String? = withContext(Dispatchers.IO) {
         try {
@@ -148,7 +159,10 @@ class AndroidLibraryGateway(context: Context) : LibraryGateway {
         }
 
     override suspend fun clearHistory() = withContext(Dispatchers.IO) {
-        store.jsonStore.locked { store.saveHistory(emptyList()) }
+        store.jsonStore.locked {
+            store.saveHistory(emptyList())
+            store.saveHistoryTimes(emptyMap())
+        }
     }
 
     override suspend fun inspectTrack(trackId: String): TrackInspection? = withContext(Dispatchers.IO) {
@@ -162,4 +176,8 @@ class AndroidLibraryGateway(context: Context) : LibraryGateway {
 
     override suspend fun editTags(trackId: String, edit: TrackTagEdit): TagEditResult =
         await(manager.editTrackTags(trackId, edit))
+
+    override fun close() {
+        manager.close()
+    }
 }

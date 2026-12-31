@@ -17,6 +17,7 @@ enum class M3uSkipReason {
     POSIX_PATH,
     NOT_FOUND,
     UNSUPPORTED_FORMAT,
+    ENCRYPTED_FORMAT,
     READ_FAILED,
 }
 

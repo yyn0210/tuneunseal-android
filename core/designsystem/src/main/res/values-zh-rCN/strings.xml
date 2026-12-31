@@ -293,4 +293,23 @@
     <string name="details_lyrics_embedded">内嵌</string>
     <string name="reason_count_row">%1$s</string>
     <string name="playlist_select_hint">长按歌曲可多选</string>
+
+    <!-- M1-C rework additions -->
+    <string name="unknown_artist">未知歌手</string>
+    <string name="unknown_album">未知专辑</string>
+    <string name="unknown_error">未知错误</string>
+    <string name="error_open_picker">无法打开系统文件选择器，请重试。</string>
+    <string name="history_group_today">今天</string>
+    <string name="history_group_yesterday">昨天</string>
+    <string name="history_group_this_week">本周</string>
+    <string name="history_group_earlier">更早</string>
+    <string name="search_show_all">查看全部</string>
+    <string name="search_category_empty_desc">试试其他关键词或清除搜索。</string>
+    <string name="tag_source_single_editable">来源：单个文件 · 可编辑</string>
+    <string name="tag_source_single_readonly">来源：单个文件 · 只读</string>
+    <string name="tag_source_folder_editable">来源：%1$s · 可编辑</string>
+    <string name="tag_source_folder_readonly">来源：%1$s · 只读</string>
+    <string name="tag_meta_with_size">%1$s · %2$s · 时长 %3$s</string>
+    <string name="library_scan_complete_added">已刷新本地曲库：共 %1$d 首（新增 %2$d 首），跳过 %3$d 首</string>
+    <string name="playlist_name_spinner">正在保存…</string>
 </resources>

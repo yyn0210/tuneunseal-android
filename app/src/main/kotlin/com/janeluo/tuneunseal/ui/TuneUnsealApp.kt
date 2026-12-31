@@ -7,15 +7,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -24,6 +31,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -61,6 +71,7 @@ import com.janeluo.tuneunseal.designsystem.component.TrackDetailsDialog
 import com.janeluo.tuneunseal.designsystem.model.TagSaveResult
 import com.janeluo.tuneunseal.designsystem.model.TrackInspectionUi
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
+import com.janeluo.tuneunseal.designsystem.model.buildHistorySections
 import com.janeluo.tuneunseal.designsystem.model.buildPlaylistUiModels
 import com.janeluo.tuneunseal.feature.home.HomeScreen
 import com.janeluo.tuneunseal.feature.library.AlbumDetailScreen
@@ -105,11 +116,16 @@ private enum class TopDestination(val route: String, val labelRes: Int, val icon
 
 private val TOP_ROUTES = setOf(Routes.HOME, Routes.LIBRARY, Routes.PLAYLISTS)
 
+/** Keeps the ViewModel factory stable across recompositions (no new gateway per frame). */
+@Composable
+private fun rememberAndroidVmFactory(): ViewModelProvider.Factory {
+    val context = LocalContext.current
+    return remember(context) { AppViewModel.androidFactory(context) }
+}
+
 @Composable
 fun TuneUnsealApp(
-    viewModel: AppViewModel = viewModel(
-        factory = AppViewModel.androidFactory(LocalContext.current),
-    ),
+    viewModel: AppViewModel = viewModel(factory = rememberAndroidVmFactory()),
 ) {
     val resources = LocalResources.current
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -121,11 +137,15 @@ fun TuneUnsealApp(
     val scope = rememberCoroutineScope()
 
     var actionTrack by remember { mutableStateOf<TrackUiModel?>(null) }
+    var actionTrackPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var addToPlaylistIds by remember { mutableStateOf<List<String>?>(null) }
     var showImportSource by remember { mutableStateOf(false) }
     var detailsTrack by remember { mutableStateOf<TrackUiModel?>(null) }
     var detailsInspection by remember { mutableStateOf<TrackInspectionUi?>(null) }
-    var pendingExportId by remember { mutableStateOf<String?>(null) }
+    var pendingExportId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Raised by screens that currently have a multi-select session; hides
+    // bottom navigation / rail (and any FAB) per baseline §3.10.
+    var selectionActive by remember { mutableStateOf(false) }
 
     var showBatchCreate by remember { mutableStateOf(false) }
     var batchCreateIds by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -193,20 +213,33 @@ fun TuneUnsealApp(
         }
     }
 
+    // Launcher failures (e.g. no DocumentsUI activity) are mapped to a
+    // localized message instead of surfacing raw English Intent text.
     fun launchImportM3u() {
+        if (state.busy) return
         runCatching { m3uOpenLauncher.launch(SafIntents.openM3uDocumentIntent()) }
-            .onFailure { showMessage(resources.getString(R.string.error_generic, it.message ?: "")) }
+            .onFailure { showMessage(resources.getString(R.string.error_open_picker)) }
     }
 
     fun launchExportPlaylist(playlistId: String) {
+        if (state.busy) return
         pendingExportId = playlistId
-        runCatching {
-            m3uCreateLauncher.launch(
-                SafIntents.createM3uDocumentIntent(viewModel.suggestedExportFileName(playlistId)),
-            )
-        }.onFailure {
-            pendingExportId = null
-            showMessage(resources.getString(R.string.error_export, it.message ?: ""))
+        scope.launch {
+            // Suggested name reads persisted playlist data: resolve off the
+            // main thread before opening the create-document picker.
+            val fileName = runCatching { viewModel.suggestedExportFileName(playlistId) }
+                .getOrDefault("playlist.m3u8")
+            runCatching {
+                m3uCreateLauncher.launch(SafIntents.createM3uDocumentIntent(fileName))
+            }.onFailure {
+                pendingExportId = null
+                showMessage(
+                    resources.getString(
+                        R.string.error_export,
+                        resources.getString(R.string.error_open_picker),
+                    ),
+                )
+            }
         }
     }
 
@@ -265,14 +298,14 @@ fun TuneUnsealApp(
                 showImportSource = false
                 runCatching { folderLauncher.launch(SafIntents.openTreeIntent()) }
                     .onFailure {
-                        showMessage(resources.getString(R.string.error_generic, it.message ?: ""))
+                        showMessage(resources.getString(R.string.error_open_picker))
                     }
             },
             onChooseFiles = {
                 showImportSource = false
                 runCatching { filesLauncher.launch(SafIntents.openAudioDocumentsIntent()) }
                     .onFailure {
-                        showMessage(resources.getString(R.string.error_generic, it.message ?: ""))
+                        showMessage(resources.getString(R.string.error_open_picker))
                     }
             },
         )
@@ -280,11 +313,18 @@ fun TuneUnsealApp(
 
     actionTrack?.let { track ->
         val latest = state.track(track.id) ?: track
+        val playlistContextId = actionTrackPlaylistId?.takeIf { pid ->
+            state.playlists.firstOrNull { it.id == pid }?.trackIds?.contains(latest.id) == true
+        }
         TrackActionSheet(
             track = latest,
-            onDismiss = { actionTrack = null },
+            onDismiss = {
+                actionTrack = null
+                actionTrackPlaylistId = null
+            },
             onEditTags = {
                 actionTrack = null
+                actionTrackPlaylistId = null
                 if (latest.isEditable) {
                     navController.navigate(Routes.tagEdit(latest.id))
                 }
@@ -295,10 +335,19 @@ fun TuneUnsealApp(
             },
             onToggleFavorite = {
                 actionTrack = null
+                actionTrackPlaylistId = null
                 viewModel.toggleFavorite(latest.id)
+            },
+            onRemoveFromPlaylist = playlistContextId?.let { pid ->
+                {
+                    actionTrack = null
+                    actionTrackPlaylistId = null
+                    viewModel.removeTrackFromPlaylist(pid, latest.id)
+                }
             },
             onDetails = {
                 actionTrack = null
+                actionTrackPlaylistId = null
                 scope.launch {
                     val inspection = viewModel.inspectTrack(latest.id)
                     if (inspection != null) {
@@ -363,6 +412,7 @@ fun TuneUnsealApp(
                 viewModel.dismissImportResult()
                 navController.navigate(Routes.playlist(playlistId))
             },
+            onRetry = viewModel::retryLastImport,
         )
     }
 
@@ -377,7 +427,7 @@ fun TuneUnsealApp(
         }
         Column(modifier = Modifier.fillMaxSize()) {
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (wide && topLevel) {
+                if (wide && topLevel && !selectionActive) {
                     NavigationRail {
                         TopDestination.entries.forEach { item ->
                             NavigationRailItem(
@@ -401,6 +451,10 @@ fun TuneUnsealApp(
                         state = state,
                         playlists = playlists,
                         onOpenTrack = { actionTrack = it },
+                        onOpenTrackFromPlaylist = { playlistId, track ->
+                            actionTrackPlaylistId = playlistId
+                            actionTrack = track
+                        },
                         onBatchAddToPlaylist = { ids -> addToPlaylistIds = ids },
                         onBatchToggleFavorite = { ids -> viewModel.toggleFavoriteBatch(ids) },
                         onRequestImport = { showImportSource = true },
@@ -409,17 +463,46 @@ fun TuneUnsealApp(
                         onOpenSearch = {
                             if (currentRoute != Routes.SEARCH) navController.navigate(Routes.SEARCH)
                         },
+                        onSelectionActiveChange = { selectionActive = it },
                         navigateTop = { navigateTop(it) },
                     )
+                    if (state.importingM3u) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .statusBarsPadding(),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            tonalElevation = 3.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = stringResource(R.string.m3u_importing),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
                             .padding(16.dp),
                     )
                 }
             }
-            if (!wide && topLevel) {
+            if (!wide && topLevel && !selectionActive) {
                 NavigationBar {
                     TopDestination.entries.forEach { item ->
                         NavigationBarItem(
@@ -447,12 +530,14 @@ private fun AppNavHost(
     state: AppUiState,
     playlists: List<com.janeluo.tuneunseal.designsystem.model.PlaylistUiModel>,
     onOpenTrack: (TrackUiModel) -> Unit,
+    onOpenTrackFromPlaylist: (String, TrackUiModel) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onRequestImport: () -> Unit,
     onImportM3u: () -> Unit,
     onExportPlaylist: (String) -> Unit,
     onOpenSearch: () -> Unit,
+    onSelectionActiveChange: (Boolean) -> Unit,
     navigateTop: (String) -> Unit,
 ) {
     val back: () -> Unit = { navController.popBackStack() }
@@ -492,6 +577,7 @@ private fun AppNavHost(
                 loading = state.loading,
                 loadError = state.loadError,
                 scanning = state.scanning,
+                scanningFound = 0,
                 onRetry = viewModel::refresh,
                 onSearch = onOpenSearch,
                 onImportMusic = onRequestImport,
@@ -502,6 +588,7 @@ private fun AppNavHost(
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
+                onSelectionActiveChange = onSelectionActiveChange,
             )
         }
         composable(Routes.PLAYLISTS) {
@@ -509,6 +596,7 @@ private fun AppNavHost(
                 playlists = playlists,
                 loading = state.loading,
                 loadError = state.loadError,
+                importingM3u = state.importingM3u,
                 onRetry = viewModel::refresh,
                 onSearch = onOpenSearch,
                 onImportM3u = onImportM3u,
@@ -536,6 +624,7 @@ private fun AppNavHost(
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
+                onSelectionActiveChange = onSelectionActiveChange,
             )
         }
         composable(
@@ -554,11 +643,23 @@ private fun AppNavHost(
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
+                onSelectionActiveChange = onSelectionActiveChange,
             )
         }
         composable(Routes.RECENT) {
+            val nowMs = remember(state.history, state.historyTimes, state.tracks) {
+                System.currentTimeMillis()
+            }
+            val sections = remember(state.history, state.historyTimes, state.tracks, nowMs) {
+                buildHistorySections(
+                    history = state.history,
+                    historyTimes = state.historyTimes,
+                    tracks = state.tracks,
+                    nowMs = nowMs,
+                )
+            }
             RecentScreen(
-                tracks = state.historyTracks(),
+                sections = sections,
                 loading = state.loading,
                 loadError = state.loadError,
                 onBack = back,
@@ -568,6 +669,7 @@ private fun AppNavHost(
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
                 onClearHistory = viewModel::clearHistory,
+                onSelectionActiveChange = onSelectionActiveChange,
             )
         }
         composable(Routes.FAVORITES) {
@@ -582,6 +684,7 @@ private fun AppNavHost(
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
+                onSelectionActiveChange = onSelectionActiveChange,
             )
         }
         composable(Routes.SEARCH) {
@@ -598,6 +701,7 @@ private fun AppNavHost(
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
+                onSelectionActiveChange = onSelectionActiveChange,
             )
         }
         composable(
@@ -625,10 +729,12 @@ private fun AppNavHost(
                 },
                 onExportM3u = { onExportPlaylist(playlistId) },
                 onAddTracks = { navController.navigate(Routes.playlistAddTracks(playlistId)) },
-                onOpenTrack = onOpenTrack,
+                onOpenTrack = { track -> onOpenTrackFromPlaylist(playlistId, track) },
                 onRemoveTracks = { viewModel.removeTracksFromPlaylist(playlistId, it) },
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
+                onRetry = viewModel::refresh,
+                onSelectionActiveChange = onSelectionActiveChange,
             )
         }
         composable(
@@ -680,10 +786,12 @@ private fun AppNavHost(
                 loading = state.loading,
                 loadError = inspectError,
                 inspection = inspection,
+                saving = state.savingTagTrackId == trackId,
+                saveError = state.tagSaveError,
                 onBack = back,
                 onRetryInspect = { inspectTrigger += 1 },
                 onSaved = back,
-                onSave = { form, callback ->
+                onSave = { form ->
                     viewModel.saveTags(
                         trackId = trackId,
                         edit = TrackTagEdit(
@@ -692,15 +800,9 @@ private fun AppNavHost(
                             album = form.album,
                             lyrics = form.lyrics,
                         ),
-                    ) { outcome ->
-                        callback(
-                            when (outcome) {
-                                TagSaveOutcome.Saved -> TagSaveResult.Saved
-                                is TagSaveOutcome.Failed -> TagSaveResult.Failed(outcome.detail)
-                            },
-                        )
-                    }
+                    )
                 },
+                onClearSaveError = viewModel::clearTagSaveError,
             )
         }
     }

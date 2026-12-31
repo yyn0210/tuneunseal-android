@@ -24,11 +24,17 @@ object SafIntents {
             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
             Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
 
-    /** `ACTION_OPEN_DOCUMENT_TREE` to add a library root folder (recursive). */
+    /**
+     * `ACTION_OPEN_DOCUMENT_TREE` to add a library root folder (recursive).
+     *
+     * Do NOT add [Intent.CATEGORY_OPENABLE]: stock Android DocumentsUI
+     * `PickActivity` only declares the DEFAULT category, so an OPEN_DOCUMENT_TREE
+     * intent carrying CATEGORY_OPENABLE fails to resolve
+     * (`No Activity found to handle Intent`, result code -91) on API 34.
+     */
     fun openTreeIntent(initialUri: String? = null): Intent =
         Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(PERSISTABLE_FLAGS)
-            addCategory(Intent.CATEGORY_OPENABLE)
             if (initialUri != null) putExtra("android.provider.extra.INITIAL_URI", Uri.parse(initialUri))
         }
 

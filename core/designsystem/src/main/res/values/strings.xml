@@ -293,4 +293,23 @@
     <string name="details_lyrics_embedded">Embedded</string>
     <string name="reason_count_row">%1$s</string>
     <string name="playlist_select_hint">Long-press a song to select multiple</string>
+
+    <!-- M1-C rework additions -->
+    <string name="unknown_artist">Unknown artist</string>
+    <string name="unknown_album">Unknown album</string>
+    <string name="unknown_error">Unknown error</string>
+    <string name="error_open_picker">Unable to open the system file picker. Please try again.</string>
+    <string name="history_group_today">Today</string>
+    <string name="history_group_yesterday">Yesterday</string>
+    <string name="history_group_this_week">This week</string>
+    <string name="history_group_earlier">Earlier</string>
+    <string name="search_show_all">Show all</string>
+    <string name="search_category_empty_desc">Try another keyword or clear the search.</string>
+    <string name="tag_source_single_editable">Source: Single file · Editable</string>
+    <string name="tag_source_single_readonly">Source: Single file · Read-only</string>
+    <string name="tag_source_folder_editable">Source: %1$s · Editable</string>
+    <string name="tag_source_folder_readonly">Source: %1$s · Read-only</string>
+    <string name="tag_meta_with_size">%1$s · %2$s · Duration %3$s</string>
+    <string name="library_scan_complete_added">Local library refreshed: %1$d songs (%2$d new), %3$d skipped</string>
+    <string name="playlist_name_spinner">Saving…</string>
 </resources>

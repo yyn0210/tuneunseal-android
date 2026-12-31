@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.janeluo.tuneunseal.core.designsystem.R
+import com.janeluo.tuneunseal.designsystem.component.CenteredContent
 import com.janeluo.tuneunseal.designsystem.component.EmptyState
 import com.janeluo.tuneunseal.designsystem.component.ErrorState
 import com.janeluo.tuneunseal.designsystem.component.SearchEntryBar
@@ -49,8 +50,10 @@ import com.janeluo.tuneunseal.designsystem.component.SectionHeader
 import com.janeluo.tuneunseal.designsystem.component.SkeletonBox
 import com.janeluo.tuneunseal.designsystem.component.StatTile
 import com.janeluo.tuneunseal.designsystem.component.TrackRow
+import com.janeluo.tuneunseal.designsystem.component.WidthClass
+import com.janeluo.tuneunseal.designsystem.component.pageHorizontalPadding
+import com.janeluo.tuneunseal.designsystem.component.widthClass
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
-import com.janeluo.tuneunseal.designsystem.theme.TuneUnsealDimens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,16 +96,13 @@ fun HomeScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState()),
-        ) {
+        val pagePadding = pageHorizontalPadding()
+        CenteredContent(modifier = Modifier.padding(innerPadding)) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = TuneUnsealDimens.screenPaddingCompact),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = pagePadding),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Spacer(Modifier.height(4.dp))
@@ -263,38 +263,66 @@ private fun ShortcutsGrid(
     onOpenRecent: () -> Unit,
     onOpenFavorites: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    data class Shortcut(
+        val icon: ImageVector,
+        val title: String,
+        val subtitle: String,
+        val onClick: () -> Unit,
+    )
+    val shortcuts = listOf(
+        Shortcut(
+            icon = Icons.Rounded.LibraryMusic,
+            title = stringResource(R.string.home_shortcut_local),
+            subtitle = stringResource(R.string.home_shortcut_local_sub, trackCount),
+            onClick = onOpenLibrary,
+        ),
+        Shortcut(
+            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+            title = stringResource(R.string.home_shortcut_playlists),
+            subtitle = stringResource(R.string.home_shortcut_playlists_sub, playlistCount),
+            onClick = onOpenPlaylists,
+        ),
+        Shortcut(
+            icon = Icons.Rounded.History,
+            title = stringResource(R.string.home_shortcut_recent),
+            subtitle = stringResource(R.string.home_shortcut_recent_sub, historyCount),
+            onClick = onOpenRecent,
+        ),
+        Shortcut(
+            icon = Icons.Rounded.Favorite,
+            title = stringResource(R.string.home_shortcut_favorites),
+            subtitle = stringResource(R.string.home_shortcut_favorites_sub, favoriteCount),
+            onClick = onOpenFavorites,
+        ),
+    )
+    // Expanded windows fit all four shortcuts in one row; compact stays 2x2.
+    if (widthClass() == WidthClass.EXPANDED) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ShortcutCard(
-                icon = Icons.Rounded.LibraryMusic,
-                title = stringResource(R.string.home_shortcut_local),
-                subtitle = stringResource(R.string.home_shortcut_local_sub, trackCount),
-                onClick = onOpenLibrary,
-                modifier = Modifier.weight(1f),
-            )
-            ShortcutCard(
-                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                title = stringResource(R.string.home_shortcut_playlists),
-                subtitle = stringResource(R.string.home_shortcut_playlists_sub, playlistCount),
-                onClick = onOpenPlaylists,
-                modifier = Modifier.weight(1f),
-            )
+            shortcuts.forEach { shortcut ->
+                ShortcutCard(
+                    icon = shortcut.icon,
+                    title = shortcut.title,
+                    subtitle = shortcut.subtitle,
+                    onClick = shortcut.onClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ShortcutCard(
-                icon = Icons.Rounded.History,
-                title = stringResource(R.string.home_shortcut_recent),
-                subtitle = stringResource(R.string.home_shortcut_recent_sub, historyCount),
-                onClick = onOpenRecent,
-                modifier = Modifier.weight(1f),
-            )
-            ShortcutCard(
-                icon = Icons.Rounded.Favorite,
-                title = stringResource(R.string.home_shortcut_favorites),
-                subtitle = stringResource(R.string.home_shortcut_favorites_sub, favoriteCount),
-                onClick = onOpenFavorites,
-                modifier = Modifier.weight(1f),
-            )
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            shortcuts.chunked(2).forEach { rowShortcuts ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    rowShortcuts.forEach { shortcut ->
+                        ShortcutCard(
+                            icon = shortcut.icon,
+                            title = shortcut.title,
+                            subtitle = shortcut.subtitle,
+                            onClick = shortcut.onClick,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -354,9 +382,11 @@ private fun WelcomeCard(
                 primaryLabel = stringResource(
                     if (scanning) R.string.action_scanning else R.string.action_import_music,
                 ),
-                onPrimary = if (scanning) null else onRequestImport,
+                onPrimary = onRequestImport,
+                primaryEnabled = !scanning,
                 secondaryLabel = stringResource(R.string.action_import_m3u),
-                onSecondary = if (scanning) null else onImportM3u,
+                onSecondary = onImportM3u,
+                secondaryEnabled = !scanning,
             )
         }
     }

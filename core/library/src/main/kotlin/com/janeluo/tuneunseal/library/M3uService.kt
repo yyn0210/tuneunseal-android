@@ -5,6 +5,7 @@ import com.janeluo.tuneunseal.model.LibraryData
 import com.janeluo.tuneunseal.model.Playlist
 import com.janeluo.tuneunseal.model.PlaylistLogic
 import com.janeluo.tuneunseal.model.Track
+import com.janeluo.tuneunseal.model.isEncryptedAudioExtension
 import com.janeluo.tuneunseal.model.isSupportedExtension
 import com.janeluo.tuneunseal.store.Store
 import java.io.IOException
@@ -98,6 +99,11 @@ class M3uService(
             }
             val ext = extensionOf(displayName).ifEmpty {
                 extensionOf(canonical.substringBefore('?'))
+            }
+            if (isEncryptedAudioExtension(ext)) {
+                // Encrypted containers are never opened/read, only classified.
+                recordSkip(M3uSkipReason.ENCRYPTED_FORMAT)
+                continue
             }
             if (!isSupportedExtension(ext)) {
                 recordSkip(M3uSkipReason.UNSUPPORTED_FORMAT)

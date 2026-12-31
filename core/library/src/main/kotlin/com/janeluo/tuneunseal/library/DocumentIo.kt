@@ -43,6 +43,13 @@ interface DocumentIo {
     fun displayName(uri: String): String
 
     /**
+     * Size in bytes of document [uri] when the provider reports it; `null`
+     * when the size is unknown/unavailable or the document does not exist.
+     * Must never throw.
+     */
+    fun sizeBytes(uri: String): Long? = null
+
+    /**
      * Read a document's full bytes. Implementations must fail with
      * [DocumentIoException] when the document exceeds [maxBytes] so callers
      * never allocate unbounded memory.

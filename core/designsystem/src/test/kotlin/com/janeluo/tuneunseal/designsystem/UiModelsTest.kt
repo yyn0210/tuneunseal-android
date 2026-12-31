@@ -1,6 +1,9 @@
 package com.janeluo.tuneunseal.designsystem
 
+import com.janeluo.tuneunseal.designsystem.model.HistoryGroup
 import com.janeluo.tuneunseal.designsystem.model.SearchFilter
+import com.janeluo.tuneunseal.designsystem.model.buildHistorySections
+import com.janeluo.tuneunseal.designsystem.model.historyGroupFor
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
 import com.janeluo.tuneunseal.designsystem.model.buildAlbumUiModels
 import com.janeluo.tuneunseal.designsystem.model.buildArtistUiModels
@@ -13,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneId
 
 class UiModelsTest {
 
@@ -48,9 +52,10 @@ class UiModelsTest {
         val ui = TrackUiModel.from(domain, isFavorite = true)
         assertEquals("t1", ui.id)
         assertEquals("夜曲", ui.title)
-        assertEquals("未知歌手", ui.displayArtist)
-        assertEquals("未知专辑", ui.displayAlbum)
-        assertEquals("未知歌手 · 未知专辑", ui.subtitle())
+        // Models stay language-neutral: blank fields are localized by the UI.
+        assertEquals("", ui.displayArtist)
+        assertEquals(" ", ui.displayAlbum)
+        assertEquals(" ·  ", ui.subtitle())
         assertEquals("cover.jpg", ui.coverPath)
         assertEquals("歌词", ui.lyrics)
         assertTrue(ui.isFavorite)
@@ -149,5 +154,61 @@ class UiModelsTest {
             listOf(SearchFilter.ALL, SearchFilter.TRACKS, SearchFilter.ALBUMS, SearchFilter.ARTISTS),
             SearchFilter.entries.toList(),
         )
+    }
+
+    @Test
+    fun historyGroupFor_buckets_by_local_calendar_date() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        // 2026-12-31 12:00 local
+        val now = java.time.ZonedDateTime.of(2026, 12, 31, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+        fun at(day: Int, hour: Int = 10) =
+            java.time.ZonedDateTime.of(2026, 12, day, hour, 0, 0, 0, zone).toInstant().toEpochMilli()
+
+        assertEquals(HistoryGroup.TODAY, historyGroupFor(at(31, 0), now, zone))
+        assertEquals(HistoryGroup.YESTERDAY, historyGroupFor(at(30, 23), now, zone))
+        assertEquals(HistoryGroup.THIS_WEEK, historyGroupFor(at(25, 9), now, zone))
+        assertEquals(HistoryGroup.EARLIER, historyGroupFor(at(24, 23), now, zone))
+        assertEquals(HistoryGroup.EARLIER, historyGroupFor(null, now, zone))
+        assertEquals(HistoryGroup.EARLIER, historyGroupFor(0L, now, zone))
+    }
+
+    @Test
+    fun buildHistorySections_groups_orders_and_skips_missing_tracks() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val now = java.time.ZonedDateTime.of(2026, 12, 31, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+        fun at(day: Int) =
+            java.time.ZonedDateTime.of(2026, 12, day, 10, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val tracks = listOf(
+            track("today", "T1"),
+            track("yesterday", "T2"),
+            track("week", "T3"),
+            track("old", "T4"),
+            track("unknown", "T5"),
+        )
+        val sections = buildHistorySections(
+            history = listOf("today", "missing", "yesterday", "week", "old", "unknown"),
+            historyTimes = mapOf(
+                "today" to at(31),
+                "yesterday" to at(30),
+                "week" to at(28),
+                "old" to at(1),
+            ),
+            tracks = tracks,
+            nowMs = now,
+            zone = zone,
+        )
+        assertEquals(
+            listOf(
+                HistoryGroup.TODAY,
+                HistoryGroup.YESTERDAY,
+                HistoryGroup.THIS_WEEK,
+                HistoryGroup.EARLIER,
+            ),
+            sections.map { it.group },
+        )
+        assertEquals(listOf("today"), sections[0].tracks.map { it.id })
+        assertEquals(listOf("yesterday"), sections[1].tracks.map { it.id })
+        assertEquals(listOf("week"), sections[2].tracks.map { it.id })
+        assertEquals(listOf("old", "unknown"), sections[3].tracks.map { it.id })
     }
 }

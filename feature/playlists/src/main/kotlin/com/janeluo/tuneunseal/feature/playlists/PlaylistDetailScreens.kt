@@ -44,17 +44,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.janeluo.tuneunseal.core.designsystem.R
+import com.janeluo.tuneunseal.designsystem.component.CenteredContent
 import com.janeluo.tuneunseal.designsystem.component.ConfirmDialog
 import com.janeluo.tuneunseal.designsystem.component.CoverArt
 import com.janeluo.tuneunseal.designsystem.component.EmptyState
@@ -64,6 +70,7 @@ import com.janeluo.tuneunseal.designsystem.component.PlaylistNameDialog
 import com.janeluo.tuneunseal.designsystem.component.SelectionTopAppBar
 import com.janeluo.tuneunseal.designsystem.component.SkeletonRow
 import com.janeluo.tuneunseal.designsystem.component.TrackRow
+import com.janeluo.tuneunseal.designsystem.component.pageHorizontalPadding
 import com.janeluo.tuneunseal.designsystem.component.rememberTrackSelectionState
 import com.janeluo.tuneunseal.designsystem.component.totalDurationLabel
 import com.janeluo.tuneunseal.designsystem.format.Formatters
@@ -89,6 +96,8 @@ fun PlaylistDetailScreen(
     onRemoveTracks: (List<String>) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
+    onRetry: () -> Unit,
+    onSelectionActiveChange: (Boolean) -> Unit,
 ) {
     val selection = rememberTrackSelectionState()
     var menuOpen by remember { mutableStateOf(false) }
@@ -98,6 +107,16 @@ fun PlaylistDetailScreen(
     var showDelete by remember { mutableStateOf(false) }
     val selectedTracks = tracks.filter { selection.isSelected(it.id) }
     val allFavorite = selectedTracks.isNotEmpty() && selectedTracks.all { it.isFavorite }
+    val pagePadding = pageHorizontalPadding()
+    val largeFont = LocalDensity.current.fontScale > 1.3f
+
+    // Prune removed tracks from a selection and report activity to the shell
+    // so bottom navigation hides while selecting.
+    LaunchedEffect(tracks) {
+        selection.retain(tracks.mapTo(HashSet()) { it.id })
+    }
+    LaunchedEffect(selection.isActive) { onSelectionActiveChange(selection.isActive) }
+    DisposableEffect(Unit) { onDispose { onSelectionActiveChange(false) } }
 
     BackHandler(enabled = selection.isActive) { selection.clear() }
 
@@ -153,8 +172,16 @@ fun PlaylistDetailScreen(
                 SelectionTopAppBar(
                     selectedCount = selection.selectedIds.size,
                     onClose = { selection.clear() },
-                    onAddToPlaylist = { onBatchAddToPlaylist(selection.selectedIds.toList()) },
-                    onFavorite = { onBatchToggleFavorite(selection.selectedIds.toList()) },
+                    onAddToPlaylist = {
+                        val ids = selection.selectedIds.toList()
+                        selection.clear()
+                        onBatchAddToPlaylist(ids)
+                    },
+                    onFavorite = {
+                        val ids = selection.selectedIds.toList()
+                        selection.clear()
+                        onBatchToggleFavorite(ids)
+                    },
                     favoriteSelected = allFavorite,
                     onRemoveFromPlaylist = {
                         val ids = selection.selectedIds.toList()
@@ -234,31 +261,38 @@ fun PlaylistDetailScreen(
             ) {
                 repeat(4) { SkeletonRow() }
             }
-            loadError -> ErrorState(
-                title = stringResource(R.string.error_read_playlist),
-                description = stringResource(R.string.error_read_library_music_desc),
-                retryLabel = stringResource(R.string.action_retry),
-                onRetry = onBack,
-                modifier = Modifier.padding(padding),
-            )
-            playlist == null -> EmptyState(
-                icon = Icons.Rounded.MusicNote,
-                title = stringResource(R.string.error_playlist_not_found),
-                secondaryLabel = stringResource(R.string.action_back_to_playlists),
-                onSecondary = onBack,
-                modifier = Modifier.padding(padding),
-            )
-            else -> LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
+            loadError -> CenteredContent(modifier = Modifier.padding(padding)) {
+                ErrorState(
+                    title = stringResource(R.string.error_read_playlist),
+                    description = stringResource(R.string.error_read_library_music_desc),
+                    retryLabel = stringResource(R.string.action_retry),
+                    onRetry = onRetry,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            playlist == null -> CenteredContent(modifier = Modifier.padding(padding)) {
+                EmptyState(
+                    icon = Icons.Rounded.MusicNote,
+                    title = stringResource(R.string.error_playlist_not_found),
+                    secondaryLabel = stringResource(R.string.action_back_to_playlists),
+                    onSecondary = onBack,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            else -> CenteredContent(modifier = Modifier.padding(padding)) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = pagePadding,
+                        end = pagePadding,
+                        bottom = 16.dp,
+                    ),
+                ) {
                 item(key = "header") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                            .padding(top = 12.dp, bottom = 8.dp),
                     ) {
                         Text(
                             text = playlist.name,
@@ -278,10 +312,10 @@ fun PlaylistDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val addButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                             FilledTonalButton(
                                 onClick = onAddTracks,
-                                modifier = Modifier.heightIn(min = 48.dp),
+                                modifier = buttonModifier.heightIn(min = 48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
@@ -291,10 +325,12 @@ fun PlaylistDetailScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text(stringResource(R.string.action_add_tracks))
                             }
+                        }
+                        val exportButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                             OutlinedButton(
                                 onClick = onExportM3u,
                                 enabled = !exporting,
-                                modifier = Modifier.heightIn(min = 48.dp),
+                                modifier = buttonModifier.heightIn(min = 48.dp),
                             ) {
                                 if (exporting) {
                                     CircularProgressIndicator(
@@ -314,6 +350,22 @@ fun PlaylistDetailScreen(
                                         if (exporting) R.string.m3u_exporting else R.string.action_export_m3u,
                                     ),
                                 )
+                            }
+                        }
+                        // At 200% font the two labels no longer fit side by side;
+                        // stack them full-width instead of clipping the export label.
+                        if (largeFont) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                addButton(Modifier.fillMaxWidth())
+                                exportButton(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                addButton(Modifier)
+                                exportButton(Modifier)
                             }
                         }
                     }
@@ -354,6 +406,7 @@ fun PlaylistDetailScreen(
                         )
                     }
                 }
+                }
             }
         }
     }
@@ -369,8 +422,15 @@ fun AddTracksScreen(
     onImportMusic: () -> Unit,
     onAdd: (List<String>) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf<List<String>>(emptyList()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val selectedSaver = listSaver<List<String>, String>(
+        save = { it },
+        restore = { it },
+    )
+    var selected by rememberSaveable(stateSaver = selectedSaver) {
+        mutableStateOf(emptyList<String>())
+    }
+    val pagePadding = pageHorizontalPadding()
     val q = query.trim()
     val filtered = if (q.isEmpty()) {
         allTracks
@@ -381,8 +441,13 @@ fun AddTracksScreen(
                 it.album.contains(q, ignoreCase = true)
         }
     }
+    // Back peels one layer at a time: selection -> query -> leave.
     BackHandler {
-        if (query.isNotEmpty()) query = "" else onBack()
+        when {
+            selected.isNotEmpty() -> selected = emptyList()
+            query.isNotEmpty() -> query = ""
+            else -> onBack()
+        }
     }
     Scaffold(
         topBar = {
@@ -426,43 +491,53 @@ fun AddTracksScreen(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = pagePadding, vertical = 8.dp),
             )
             when {
-                allTracks.isEmpty() -> EmptyState(
-                    icon = Icons.Rounded.MusicNote,
-                    title = stringResource(R.string.add_tracks_empty_library),
-                    description = stringResource(R.string.add_tracks_empty_library_desc),
-                    primaryLabel = stringResource(R.string.action_import_music),
-                    onPrimary = onImportMusic,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                filtered.isEmpty() -> EmptyState(
-                    icon = Icons.Rounded.Search,
-                    title = stringResource(R.string.add_tracks_no_match),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                else -> LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    items(filtered, key = { it.id }) { track ->
-                        val already = track.id in existingIds
-                        val checked = !already && track.id in selected
-                        AddTrackRow(
-                            track = track,
-                            checked = checked,
-                            alreadyAdded = already,
-                            onToggle = {
-                                if (!already) {
-                                    selected = if (track.id in selected) {
-                                        selected - track.id
-                                    } else {
-                                        selected + track.id
+                allTracks.isEmpty() -> CenteredContent {
+                    EmptyState(
+                        icon = Icons.Rounded.MusicNote,
+                        title = stringResource(R.string.add_tracks_empty_library),
+                        description = stringResource(R.string.add_tracks_empty_library_desc),
+                        primaryLabel = stringResource(R.string.action_import_music),
+                        onPrimary = onImportMusic,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                filtered.isEmpty() -> CenteredContent {
+                    EmptyState(
+                        icon = Icons.Rounded.Search,
+                        title = stringResource(R.string.add_tracks_no_match),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                else -> CenteredContent {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = pagePadding,
+                            end = pagePadding,
+                            bottom = 16.dp,
+                        ),
+                    ) {
+                        items(filtered, key = { it.id }) { track ->
+                            val already = track.id in existingIds
+                            val checked = !already && track.id in selected
+                            AddTrackRow(
+                                track = track,
+                                checked = checked,
+                                alreadyAdded = already,
+                                onToggle = {
+                                    if (!already) {
+                                        selected = if (track.id in selected) {
+                                            selected - track.id
+                                        } else {
+                                            selected + track.id
+                                        }
                                     }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
             }

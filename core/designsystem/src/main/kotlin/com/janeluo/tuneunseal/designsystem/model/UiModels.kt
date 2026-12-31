@@ -1,8 +1,9 @@
 package com.janeluo.tuneunseal.designsystem.model
 
 import com.janeluo.tuneunseal.model.Track
-import com.janeluo.tuneunseal.model.displayAlbum
-import com.janeluo.tuneunseal.model.displayArtist
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 /** Editability state of a local track's tags (maps M1-B data-layer result codes). */
 enum class TrackEditability {
@@ -13,6 +14,9 @@ enum class TrackEditability {
     NOT_IN_TREE,
     MISSING,
 }
+
+/** Where the current lyrics come from (classified by the data layer). */
+enum class LyricsSourceUi { SIDECAR_LRC, EMBEDDED, NONE }
 
 /** Read-only/editable track details shown in the tag editor and details dialog. */
 data class TrackInspectionUi(
@@ -25,6 +29,7 @@ data class TrackInspectionUi(
     val editability: TrackEditability = TrackEditability.EDITABLE,
     val inTree: Boolean = true,
     val localSourceLabel: String? = null,
+    val lyricsSource: LyricsSourceUi = LyricsSourceUi.NONE,
     val lyrics: String? = null,
 )
 
@@ -47,8 +52,9 @@ data class TrackUiModel(
     val editability: TrackEditability = TrackEditability.EDITABLE,
     val lyrics: String? = null,
 ) {
-    val displayArtist: String get() = artist.ifBlank { "未知歌手" }
-    val displayAlbum: String get() = album.ifBlank { "未知专辑" }
+    /** Raw artist; blank values are localized by the UI via string resources. */
+    val displayArtist: String get() = artist
+    val displayAlbum: String get() = album
     val isEditable: Boolean get() = editability == TrackEditability.EDITABLE
 
     companion object {
@@ -156,7 +162,7 @@ fun buildAlbumUiModels(tracks: List<TrackUiModel>): List<AlbumUiModel> =
         .map { (name, albumTracks) ->
             AlbumUiModel(
                 name = name,
-                artist = albumTracks.first().artist.ifBlank { "未知歌手" },
+                artist = albumTracks.first().artist,
                 trackCount = albumTracks.size,
                 totalDurationMs = albumTracks.sumOf { it.durationMs },
                 coverPath = albumTracks.firstNotNullOfOrNull { it.coverPath },
@@ -197,4 +203,48 @@ fun buildPlaylistUiModels(
     }
 }
 
+/** Raw "artist · album" (blank fields are localized by the UI). */
 fun TrackUiModel.subtitle(): String = "$displayArtist · $displayAlbum"
+
+/** History bucket used by the Recently played screen (local calendar dates). */
+enum class HistoryGroup { TODAY, YESTERDAY, THIS_WEEK, EARLIER }
+
+/** One history section: bucket + tracks in newest-first play order. */
+data class HistorySection(val group: HistoryGroup, val tracks: List<TrackUiModel>)
+
+/**
+ * Bucket a play timestamp by local calendar date: same day -> TODAY,
+ * previous day -> YESTERDAY, within the last 7 days (today-6..) -> THIS_WEEK,
+ * older or missing timestamps -> EARLIER.
+ */
+fun historyGroupFor(playedAtMs: Long?, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): HistoryGroup {
+    if (playedAtMs == null || playedAtMs <= 0L) return HistoryGroup.EARLIER
+    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    val playedDate: LocalDate = Instant.ofEpochMilli(playedAtMs).atZone(zone).toLocalDate()
+    return when {
+        playedDate == today -> HistoryGroup.TODAY
+        playedDate == today.minusDays(1) -> HistoryGroup.YESTERDAY
+        !playedDate.isBefore(today.minusDays(6)) -> HistoryGroup.THIS_WEEK
+        else -> HistoryGroup.EARLIER
+    }
+}
+
+/** Group history ids (newest first) into TODAY / YESTERDAY / THIS_WEEK / EARLIER sections. */
+fun buildHistorySections(
+    history: List<String>,
+    historyTimes: Map<String, Long>,
+    tracks: List<TrackUiModel>,
+    nowMs: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+): List<HistorySection> {
+    val byId = tracks.associateBy { it.id }
+    val grouped = LinkedHashMap<HistoryGroup, MutableList<TrackUiModel>>()
+    for (id in history) {
+        val track = byId[id] ?: continue
+        val group = historyGroupFor(historyTimes[id], nowMs, zone)
+        grouped.getOrPut(group) { ArrayList() }.add(track)
+    }
+    return HistoryGroup.entries.mapNotNull { group ->
+        grouped[group]?.takeIf { it.isNotEmpty() }?.let { HistorySection(group, it) }
+    }
+}

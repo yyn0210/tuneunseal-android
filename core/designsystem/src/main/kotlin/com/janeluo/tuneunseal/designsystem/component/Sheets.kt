@@ -55,6 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,11 +65,11 @@ import com.janeluo.tuneunseal.core.designsystem.R
 import com.janeluo.tuneunseal.designsystem.format.Formatters
 import com.janeluo.tuneunseal.designsystem.model.ImportReason
 import com.janeluo.tuneunseal.designsystem.model.ImportResultUi
+import com.janeluo.tuneunseal.designsystem.model.LyricsSourceUi
 import com.janeluo.tuneunseal.designsystem.model.ReasonCount
 import com.janeluo.tuneunseal.designsystem.model.TrackEditability
 import com.janeluo.tuneunseal.designsystem.model.TrackInspectionUi
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
-import com.janeluo.tuneunseal.designsystem.model.subtitle
 import com.janeluo.tuneunseal.designsystem.theme.TuneUnsealThemeExt
 
 @Composable
@@ -121,6 +124,7 @@ fun TrackActionSheet(
     onAddToPlaylist: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDetails: () -> Unit,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -141,7 +145,7 @@ fun TrackActionSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = track.subtitle(),
+                        text = track.localizedSubtitle(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -176,6 +180,14 @@ fun TrackActionSheet(
                 onClick = onToggleFavorite,
                 tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else null,
             )
+            if (onRemoveFromPlaylist != null) {
+                SheetActionRow(
+                    icon = Icons.Rounded.Delete,
+                    label = stringResource(R.string.action_remove_from_playlist),
+                    onClick = onRemoveFromPlaylist,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            }
             SheetActionRow(
                 icon = Icons.Rounded.Info,
                 label = stringResource(R.string.action_details),
@@ -255,7 +267,7 @@ fun AddToPlaylistSheet(
                             } else {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
-                                    contentDescription = stringResource(R.string.add_to_playlist_title),
+                                    contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
@@ -577,7 +589,7 @@ fun TrackDetailsDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = track.subtitle(),
+                            text = track.localizedSubtitle(),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -586,6 +598,11 @@ fun TrackDetailsDialog(
                 Spacer(Modifier.height(12.dp))
                 DetailLine(stringResource(R.string.track_details_filename), inspection.fileName)
                 DetailLine(stringResource(R.string.track_details_format), inspection.format.uppercase())
+                DetailLine(
+                    stringResource(R.string.track_details_size),
+                    Formatters.formatBytes(inspection.sizeBytes)
+                        ?: stringResource(R.string.track_details_unknown),
+                )
                 DetailLine(stringResource(R.string.track_details_duration), Formatters.formatDuration(inspection.durationMs))
                 DetailLine(
                     stringResource(R.string.track_details_source),
@@ -595,10 +612,10 @@ fun TrackDetailsDialog(
                 )
                 DetailLine(
                     stringResource(R.string.track_details_lyrics),
-                    when {
-                        !track.lyrics.isNullOrBlank() -> stringResource(R.string.track_details_lyrics_embedded)
-                        inspection.hasSidecarLrc -> stringResource(R.string.track_details_lyrics_sidecar)
-                        else -> stringResource(R.string.track_details_lyrics_none)
+                    when (inspection.lyricsSource) {
+                        LyricsSourceUi.SIDECAR_LRC -> stringResource(R.string.track_details_lyrics_sidecar)
+                        LyricsSourceUi.EMBEDDED -> stringResource(R.string.track_details_lyrics_embedded)
+                        LyricsSourceUi.NONE -> stringResource(R.string.track_details_lyrics_none)
                     },
                 )
             }
@@ -650,6 +667,7 @@ fun SelectionTopAppBar(
                 text = stringResource(R.string.selection_count, selectedCount),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         },
         navigationIcon = {

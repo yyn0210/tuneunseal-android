@@ -283,6 +283,32 @@ internal object ModelJson {
     }
 
     // -----------------------------------------------------------------------
+    // history_times.json (Android extension: track_id -> last played epoch ms)
+    // -----------------------------------------------------------------------
+
+    /** Decode the optional play-time map; non-integer/non-positive entries are ignored. */
+    fun decodeHistoryTimes(element: JsonElement): Map<String, Long> {
+        val o = element.asObject("history_times.json")
+        val result = sortedMapOf<String, Long>()
+        for ((trackId, value) in o) {
+            val raw = value.asIntegerOrNull() ?: continue
+            if (raw > 0L) result[trackId] = raw
+        }
+        return result
+    }
+
+    /** Encode the play-time map with sorted keys, dropping non-positive timestamps. */
+    fun encodeHistoryTimes(times: Map<String, Long>): JsonObject {
+        val sorted = sortedMapOf<String, Long>()
+        for ((trackId, atMs) in times) {
+            if (atMs > 0L) sorted[trackId] = atMs
+        }
+        val out = linkedMapOf<String, JsonElement>()
+        for ((trackId, atMs) in sorted) out[trackId] = num(atMs)
+        return JsonObject(out)
+    }
+
+    // -----------------------------------------------------------------------
     // plugin-config/<id>.json (non-secret config map, schema only in M1-A)
     // -----------------------------------------------------------------------
 

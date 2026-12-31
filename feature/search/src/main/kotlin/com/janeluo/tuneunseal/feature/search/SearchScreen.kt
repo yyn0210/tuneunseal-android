@@ -3,26 +3,26 @@ package com.janeluo.tuneunseal.feature.search
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,17 +48,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.janeluo.tuneunseal.core.designsystem.R
 import com.janeluo.tuneunseal.designsystem.component.AlbumCard
 import com.janeluo.tuneunseal.designsystem.component.ArtistRow
+import com.janeluo.tuneunseal.designsystem.component.CenteredContent
 import com.janeluo.tuneunseal.designsystem.component.EmptyState
 import com.janeluo.tuneunseal.designsystem.component.ErrorState
 import com.janeluo.tuneunseal.designsystem.component.SelectionTopAppBar
 import com.janeluo.tuneunseal.designsystem.component.SkeletonRow
 import com.janeluo.tuneunseal.designsystem.component.TrackRow
+import com.janeluo.tuneunseal.designsystem.component.adaptiveGridCellSize
+import com.janeluo.tuneunseal.designsystem.component.pageHorizontalPadding
 import com.janeluo.tuneunseal.designsystem.component.rememberTrackSelectionState
 import com.janeluo.tuneunseal.designsystem.model.AlbumUiModel
 import com.janeluo.tuneunseal.designsystem.model.ArtistUiModel
@@ -67,7 +75,7 @@ import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
 import com.janeluo.tuneunseal.designsystem.model.searchLibrary
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     allTracks: List<TrackUiModel>,
@@ -82,12 +90,18 @@ fun SearchScreen(
     onOpenTrack: (TrackUiModel) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
+    onSelectionActiveChange: (Boolean) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var debounced by remember { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(SearchFilter.ALL) }
     val selection = rememberTrackSelectionState()
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeVisible = WindowInsets.isImeVisible
+    val pagePadding = pageHorizontalPadding()
+    val gridCell = adaptiveGridCellSize()
 
     LaunchedEffect(query) {
         if (query.isEmpty()) {
@@ -112,40 +126,65 @@ fun SearchScreen(
     val selectedTracks = allSelectedTracks.filter { selection.isSelected(it.id) }
     val allFavorite = selectedTracks.isNotEmpty() && selectedTracks.all { it.isFavorite }
 
+    // Rotation-safe and list-pruned selection; report activity to the shell.
+    LaunchedEffect(results.tracks) {
+        selection.retain(results.tracks.mapTo(HashSet()) { it.id })
+    }
+    LaunchedEffect(selection.isActive) { onSelectionActiveChange(selection.isActive) }
+    DisposableEffect(Unit) { onDispose { onSelectionActiveChange(false) } }
+
+    val clearQuery: () -> Unit = {
+        query = ""
+        debounced = ""
+    }
+    val exitSearch: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        onBack()
+    }
+
+    // Baseline §1.5/§2.6: multi-select -> collapse keyboard -> leave search.
+    // Returning never clears the query; only the clear button does.
     BackHandler {
         when {
             selection.isActive -> selection.clear()
-            query.isNotEmpty() -> {
-                query = ""
-                debounced = ""
+            imeVisible -> {
+                focusManager.clearFocus()
+                keyboardController?.hide()
             }
-            else -> onBack()
+            else -> exitSearch()
         }
     }
 
     Scaffold(
         topBar = {
             if (selection.isActive && filter != SearchFilter.ALBUMS && filter != SearchFilter.ARTISTS) {
-                Box {
-                    SelectionTopAppBar(
-                        selectedCount = selection.selectedIds.size,
-                        onClose = { selection.clear() },
-                        onAddToPlaylist = { onBatchAddToPlaylist(selection.selectedIds.toList()) },
-                        onFavorite = { onBatchToggleFavorite(selection.selectedIds.toList()) },
-                        favoriteSelected = allFavorite,
-                        onSelectAll = { selection.select(allSelectedTracks.map { it.id }) },
-                        onDeselectAll = { selection.clear() },
-                        allSelected = selection.selectedIds.size == allSelectedTracks.size &&
-                            allSelectedTracks.isNotEmpty(),
-                    )
-                }
+                SelectionTopAppBar(
+                    selectedCount = selection.selectedIds.size,
+                    onClose = { selection.clear() },
+                    onAddToPlaylist = {
+                        val ids = selection.selectedIds.toList()
+                        selection.clear()
+                        onBatchAddToPlaylist(ids)
+                    },
+                    onFavorite = {
+                        val ids = selection.selectedIds.toList()
+                        selection.clear()
+                        onBatchToggleFavorite(ids)
+                    },
+                    favoriteSelected = allFavorite,
+                    onSelectAll = { selection.select(allSelectedTracks.map { it.id }) },
+                    onDeselectAll = { selection.clear() },
+                    allSelected = selection.selectedIds.size == allSelectedTracks.size &&
+                        allSelectedTracks.isNotEmpty(),
+                )
             } else {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     ),
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = exitSearch) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = stringResource(R.string.action_back),
@@ -158,17 +197,16 @@ fun SearchScreen(
                             onValueChange = { query = it },
                             placeholder = { Text(stringResource(R.string.search_placeholder)) },
                             singleLine = true,
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                imeAction = ImeAction.Search,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                },
                             ),
                             trailingIcon = if (query.isNotEmpty()) {
                                 {
-                                    IconButton(
-                                        onClick = {
-                                            query = ""
-                                            debounced = ""
-                                        },
-                                    ) {
+                                    IconButton(onClick = clearQuery) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = stringResource(R.string.action_clear_search),
@@ -217,10 +255,7 @@ fun SearchScreen(
                     title = stringResource(R.string.search_no_results, active),
                     description = stringResource(R.string.search_no_results_desc),
                     secondaryLabel = stringResource(R.string.action_clear_search),
-                    onSecondary = {
-                        query = ""
-                        debounced = ""
-                    },
+                    onSecondary = clearQuery,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 else -> {
@@ -228,7 +263,7 @@ fun SearchScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = pagePadding),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilterChip(
@@ -253,40 +288,97 @@ fun SearchScreen(
                         )
                     }
                     when (filter) {
-                        SearchFilter.ALL -> SearchAllResults(
-                            results = results,
-                            highlight = active,
-                            selectionActive = selection.isActive,
-                            isSelected = { selection.isSelected(it) },
-                            onOpenTrack = onOpenTrack,
-                            onToggleTrack = { selection.toggle(it) },
-                            onOpenAlbum = onOpenAlbum,
-                            onOpenArtist = onOpenArtist,
-                            onShowTracks = { filter = SearchFilter.TRACKS },
-                            onShowAlbums = { filter = SearchFilter.ALBUMS },
-                            onShowArtists = { filter = SearchFilter.ARTISTS },
-                        )
-                        SearchFilter.TRACKS -> TrackResultsList(
-                            tracks = results.tracks,
-                            highlight = active,
-                            selectionActive = selection.isActive,
-                            isSelected = { selection.isSelected(it) },
-                            onOpenTrack = onOpenTrack,
-                            onToggleTrack = { selection.toggle(it) },
-                        )
-                        SearchFilter.ALBUMS -> AlbumResultsGrid(
-                            albums = results.albums,
-                            onOpenAlbum = onOpenAlbum,
-                        )
-                        SearchFilter.ARTISTS -> ArtistResultsList(
-                            artists = results.artists,
-                            onOpenArtist = onOpenArtist,
-                        )
+                        SearchFilter.ALL -> CenteredContent {
+                            SearchAllResults(
+                                results = results,
+                                highlight = active,
+                                selectionActive = selection.isActive,
+                                isSelected = { selection.isSelected(it) },
+                                pagePadding = pagePadding,
+                                gridCell = gridCell,
+                                onOpenTrack = onOpenTrack,
+                                onToggleTrack = { selection.toggle(it) },
+                                onOpenAlbum = onOpenAlbum,
+                                onOpenArtist = onOpenArtist,
+                                onShowTracks = { filter = SearchFilter.TRACKS },
+                                onShowAlbums = { filter = SearchFilter.ALBUMS },
+                                onShowArtists = { filter = SearchFilter.ARTISTS },
+                            )
+                        }
+                        SearchFilter.TRACKS -> if (results.tracks.isEmpty()) {
+                            SearchCategoryEmpty(
+                                title = stringResource(R.string.search_no_results, active),
+                                onClear = clearQuery,
+                                onShowAll = { filter = SearchFilter.ALL },
+                            )
+                        } else {
+                            CenteredContent {
+                                TrackResultsList(
+                                    tracks = results.tracks,
+                                    highlight = active,
+                                    selectionActive = selection.isActive,
+                                    isSelected = { selection.isSelected(it) },
+                                    pagePadding = pagePadding,
+                                    onOpenTrack = onOpenTrack,
+                                    onToggleTrack = { selection.toggle(it) },
+                                )
+                            }
+                        }
+                        SearchFilter.ALBUMS -> if (results.albums.isEmpty()) {
+                            SearchCategoryEmpty(
+                                title = stringResource(R.string.search_no_results, active),
+                                onClear = clearQuery,
+                                onShowAll = { filter = SearchFilter.ALL },
+                            )
+                        } else {
+                            CenteredContent {
+                                AlbumResultsGrid(
+                                    albums = results.albums,
+                                    pagePadding = pagePadding,
+                                    gridCell = gridCell,
+                                    onOpenAlbum = onOpenAlbum,
+                                )
+                            }
+                        }
+                        SearchFilter.ARTISTS -> if (results.artists.isEmpty()) {
+                            SearchCategoryEmpty(
+                                title = stringResource(R.string.search_no_results, active),
+                                onClear = clearQuery,
+                                onShowAll = { filter = SearchFilter.ALL },
+                            )
+                        } else {
+                            CenteredContent {
+                                ArtistResultsList(
+                                    artists = results.artists,
+                                    pagePadding = pagePadding,
+                                    onOpenArtist = onOpenArtist,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/** Category-filtered empty state (never a blank page) with clear/show-all escapes. */
+@Composable
+private fun SearchCategoryEmpty(
+    title: String,
+    onClear: () -> Unit,
+    onShowAll: () -> Unit,
+) {
+    EmptyState(
+        icon = Icons.Rounded.Search,
+        title = title,
+        description = stringResource(R.string.search_category_empty_desc),
+        primaryLabel = stringResource(R.string.search_show_all),
+        onPrimary = onShowAll,
+        secondaryLabel = stringResource(R.string.action_clear_search),
+        onSecondary = onClear,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -295,12 +387,18 @@ private fun TrackResultsList(
     highlight: String,
     selectionActive: Boolean,
     isSelected: (String) -> Boolean,
+    pagePadding: androidx.compose.ui.unit.Dp,
     onOpenTrack: (TrackUiModel) -> Unit,
     onToggleTrack: (String) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(
+            start = pagePadding,
+            end = pagePadding,
+            top = 4.dp,
+            bottom = 16.dp,
+        ),
     ) {
         items(tracks.size, key = { tracks[it].id }) { index ->
             val track = tracks[index]
@@ -321,12 +419,19 @@ private fun TrackResultsList(
 @Composable
 private fun AlbumResultsGrid(
     albums: List<AlbumUiModel>,
+    pagePadding: androidx.compose.ui.unit.Dp,
+    gridCell: androidx.compose.ui.unit.Dp,
     onOpenAlbum: (String) -> Unit,
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(minSize = gridCell),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
+        contentPadding = PaddingValues(
+            start = pagePadding,
+            end = pagePadding,
+            top = 12.dp,
+            bottom = 16.dp,
+        ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -340,11 +445,17 @@ private fun AlbumResultsGrid(
 @Composable
 private fun ArtistResultsList(
     artists: List<ArtistUiModel>,
+    pagePadding: androidx.compose.ui.unit.Dp,
     onOpenArtist: (String) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(
+            start = pagePadding,
+            end = pagePadding,
+            top = 4.dp,
+            bottom = 16.dp,
+        ),
     ) {
         items(artists.size, key = { artists[it].name }) { index ->
             val artist = artists[index]
@@ -359,6 +470,8 @@ private fun SearchAllResults(
     highlight: String,
     selectionActive: Boolean,
     isSelected: (String) -> Boolean,
+    pagePadding: androidx.compose.ui.unit.Dp,
+    gridCell: androidx.compose.ui.unit.Dp,
     onOpenTrack: (TrackUiModel) -> Unit,
     onToggleTrack: (String) -> Unit,
     onOpenAlbum: (String) -> Unit,
@@ -371,9 +484,14 @@ private fun SearchAllResults(
     val shownAlbums = results.albums.take(4)
     val shownArtists = results.artists.take(3)
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(minSize = gridCell),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(
+            start = pagePadding,
+            end = pagePadding,
+            top = 4.dp,
+            bottom = 16.dp,
+        ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -388,7 +506,9 @@ private fun SearchAllResults(
                     Text(
                         text = stringResource(R.string.search_section_tracks),
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { heading() },
                     )
                     if (results.tracks.size > shownTracks.size) {
                         TextButton(onClick = onShowTracks) {
@@ -424,7 +544,9 @@ private fun SearchAllResults(
                     Text(
                         text = stringResource(R.string.search_section_albums),
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { heading() },
                     )
                     if (results.albums.size > shownAlbums.size) {
                         TextButton(onClick = onShowAlbums) {
@@ -451,7 +573,9 @@ private fun SearchAllResults(
                     Text(
                         text = stringResource(R.string.search_section_artists),
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { heading() },
                     )
                     if (results.artists.size > shownArtists.size) {
                         TextButton(onClick = onShowArtists) {

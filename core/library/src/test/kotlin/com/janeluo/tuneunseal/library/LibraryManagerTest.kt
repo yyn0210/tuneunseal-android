@@ -1,6 +1,7 @@
 package com.janeluo.tuneunseal.library
 
 import com.janeluo.tuneunseal.model.CoreError
+import com.janeluo.tuneunseal.model.Track
 import com.janeluo.tuneunseal.store.Store
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -117,8 +118,13 @@ class LibraryManagerTest {
         try {
             val report = manager.importFiles(listOf(allowed, refused)).get(5, TimeUnit.SECONDS)
             assertEquals(listOf(allowed), permissions.persistedDocuments())
-            assertEquals(1, report.skipped)
+            // A refused grant is a failure, not a skip: never double-count it.
+            assertEquals(0, report.skipped)
             assertTrue(report.errors.contains("无法持久化文件访问权限：$refused"))
+            assertEquals(
+                listOf(ScanIssueKind.PERMISSION_DENIED),
+                report.issues.map { it.kind },
+            )
             assertEquals(listOf(allowed), report.tracks.map { it.path })
             assertEquals(listOf(allowed), store.loadLibrary().tracks.map { it.path })
         } finally {
@@ -202,6 +208,138 @@ class LibraryManagerTest {
             manager.removeFile(trackId).get(5, TimeUnit.SECONDS)
             assertTrue(store.loadLibrary().tracks.isEmpty())
             assertEquals(listOf(root), permissions.persistedRoots())
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun `editability_classifies_tree_grant_readonly_outside_missing_and_formats`() {
+        val io = FakeDocumentIo()
+        val treeRoot = io.makeTreeRoot("lib")
+        val inTreeUri = io.addFile(
+            treeRoot,
+            "a.mp3",
+            AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("A")),
+        )
+        val outsideRoot = io.makeRoot("outside")
+        val outsideUri = io.addFile(
+            outsideRoot,
+            "b.mp3",
+            AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("B")),
+        )
+        val permissions = FakeUriPermissions()
+        val store = newStore()
+        val manager = manager(io, permissions, store)
+        try {
+            manager.addTree(treeRoot).get(5, TimeUnit.SECONDS)
+            val inTree = store.loadLibrary().tracks.first { it.path == inTreeUri }
+            assertEquals(TrackEditability.EDITABLE, manager.editability(inTree))
+
+            // Same tree root without a persisted write grant -> read-only.
+            permissions.treeGrants.clear()
+            assertEquals(TrackEditability.READ_ONLY_GRANT, manager.editability(inTree))
+            permissions.treeGrants.add(treeRoot)
+
+            val outside = Track(
+                id = "o1",
+                path = outsideUri,
+                title = "B",
+                format = "mp3",
+            )
+            assertEquals(TrackEditability.NOT_IN_TREE, manager.editability(outside))
+            assertEquals(TrackEditability.ENCRYPTED_FORMAT, manager.editability(outside.copy(format = "ncm")))
+            assertEquals(TrackEditability.UNSUPPORTED_FORMAT, manager.editability(outside.copy(format = "aac")))
+            assertEquals(
+                TrackEditability.MISSING,
+                manager.editability(outside.copy(path = "content://test/outside/document/gone.mp3")),
+            )
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun `inspect_track_reports_sidecar_embedded_none_size_and_source_label`() {
+        val io = FakeDocumentIo()
+        val treeRoot = io.makeTreeRoot("lib")
+        val withSidecarUri = io.addFile(
+            treeRoot,
+            "song.mp3",
+            AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("Song")),
+        )
+        io.addFile(treeRoot, "song.lrc", "[00:01.00]sidecar line".toByteArray(Charsets.UTF_8))
+        val noLrcUri = io.addFile(
+            treeRoot,
+            "plain.mp3",
+            AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("Plain")),
+        )
+        val singleRoot = io.makeRoot("single")
+        val singleUri = io.addFile(
+            singleRoot,
+            "one.mp3",
+            AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("One")),
+        )
+        val permissions = FakeUriPermissions()
+        val store = newStore()
+        val manager = manager(io, permissions, store)
+        try {
+            manager.addTree(treeRoot).get(5, TimeUnit.SECONDS)
+            manager.importFiles(listOf(singleUri)).get(5, TimeUnit.SECONDS)
+            val library = store.loadLibrary()
+            val withSidecar = library.tracks.first { it.path == withSidecarUri }
+            val inspectedSidecar = manager.inspectTrack(withSidecar.copy(lyrics = "embedded text"))
+            assertEquals("song.mp3", inspectedSidecar.fileName)
+            assertEquals("mp3", inspectedSidecar.format)
+            assertTrue(inspectedSidecar.hasSidecarLrc)
+            assertEquals(LyricsSource.SIDECAR_LRC, inspectedSidecar.lyricsSource)
+            assertEquals("[00:01.00]sidecar line", inspectedSidecar.lyrics)
+            assertEquals(io.bytesOf(withSidecarUri)!!.size.toLong(), inspectedSidecar.sizeBytes)
+            assertTrue(inspectedSidecar.inTree)
+            assertEquals("lib", inspectedSidecar.localSourceLabel)
+
+            val plain = library.tracks.first { it.path == noLrcUri }
+            val embedded = manager.inspectTrack(plain.copy(lyrics = "inline"))
+            assertFalse(embedded.hasSidecarLrc)
+            assertEquals(LyricsSource.EMBEDDED, embedded.lyricsSource)
+            assertEquals("inline", embedded.lyrics)
+            assertEquals("lib", embedded.localSourceLabel)
+
+            val none = manager.inspectTrack(plain.copy(lyrics = null))
+            assertEquals(LyricsSource.NONE, none.lyricsSource)
+            assertEquals(null, none.lyrics)
+
+            val single = library.tracks.first { it.path == singleUri }
+            val inspectedSingle = manager.inspectTrack(single)
+            assertFalse(inspectedSingle.inTree)
+            assertEquals(null, inspectedSingle.localSourceLabel)
+            assertEquals(io.bytesOf(singleUri)!!.size.toLong(), inspectedSingle.sizeBytes)
+            assertEquals(LyricsSource.NONE, inspectedSingle.lyricsSource)
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun `inspect_track_ignores_blank_sidecar_and_falls_back_to_embedded`() {
+        val io = FakeDocumentIo()
+        val treeRoot = io.makeTreeRoot("lib")
+        val uri = io.addFile(
+            treeRoot,
+            "blank.mp3",
+            AudioFixtures.mp3(id3 = AudioFixtures.standardId3Tag("Blank")),
+        )
+        io.addFile(treeRoot, "blank.lrc", "   \n".toByteArray(Charsets.UTF_8))
+        val permissions = FakeUriPermissions()
+        val store = newStore()
+        val manager = manager(io, permissions, store)
+        try {
+            manager.addTree(treeRoot).get(5, TimeUnit.SECONDS)
+            val track = store.loadLibrary().tracks.first { it.path == uri }
+            val inspected = manager.inspectTrack(track.copy(lyrics = "embedded"))
+            assertTrue(inspected.hasSidecarLrc)
+            assertEquals(LyricsSource.EMBEDDED, inspected.lyricsSource)
+            assertEquals("embedded", inspected.lyrics)
         } finally {
             manager.close()
         }
