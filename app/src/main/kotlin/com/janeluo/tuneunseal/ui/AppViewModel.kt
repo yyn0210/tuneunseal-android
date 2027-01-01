@@ -27,8 +27,19 @@ import com.janeluo.tuneunseal.library.M3uImportOutcome
 import com.janeluo.tuneunseal.library.ScanIssueKind
 import com.janeluo.tuneunseal.library.ScanReport
 import com.janeluo.tuneunseal.library.TrackTagEdit
+import com.janeluo.tuneunseal.feature.lyrics.LyricsUiState
 import com.janeluo.tuneunseal.model.CoreError
+import com.janeluo.tuneunseal.model.DspSettings
+import com.janeluo.tuneunseal.model.Lyrics
 import com.janeluo.tuneunseal.model.PlayMode
+import com.janeluo.tuneunseal.model.clampLyricOffset
+import com.janeluo.tuneunseal.model.defaultDspSettings
+import com.janeluo.tuneunseal.model.resetToDefaults
+import com.janeluo.tuneunseal.model.withEqBandGain
+import com.janeluo.tuneunseal.model.withEqEnabled
+import com.janeluo.tuneunseal.model.withEqPreset
+import com.janeluo.tuneunseal.model.withLoudnessEnabled
+import kotlinx.coroutines.Job
 import com.janeluo.tuneunseal.model.Playlist
 import com.janeluo.tuneunseal.model.QueueItem
 import com.janeluo.tuneunseal.playback.PlaybackControllerHolder
@@ -68,6 +79,12 @@ data class AppUiState(
     val queueItemsById: Map<String, QueueItem> = emptyMap(),
     /** True while the cache clear action is running on the settings page. */
     val clearingCache: Boolean = false,
+    /** Persisted DSP settings (M3 equalizer / loudness). */
+    val dsp: DspSettings = defaultDspSettings(),
+    /** Per-track lyric offsets in ms (`lyric_offsets.json`, non-zero only). */
+    val lyricOffsets: Map<String, Long> = emptyMap(),
+    /** Synced lyrics of the current track (M3 immersive lyrics). */
+    val lyrics: LyricsUiState = LyricsUiState.NoTrack,
 ) {
     /** True while any scan/import/export background task is in flight. */
     val busy: Boolean get() = scanning || importingM3u || exportingPlaylistId != null
@@ -125,6 +142,9 @@ class AppViewModel(
         updatePlaybackMetadata = { id, title, artist, album ->
             controller.updateTrackMetadata(id, title, artist, album)
         },
+        reloadLyrics = { trackId ->
+            if (lyricsTrackId == trackId) loadLyrics(trackId)
+        },
     )
 
     private val _importResult = MutableStateFlow<ImportResultUi?>(null)
@@ -133,7 +153,15 @@ class AppViewModel(
     private val _events = Channel<UiEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
 
+    /** 32-band spectrum snapshot updated ~30 fps while the player page is visible and playing (M3). */
+    val spectrum: StateFlow<FloatArray> get() = controller.spectrum
+
+    /** Called by the player page lifecycle to run the spectrum loop only while visible. */
+    fun setSpectrumConsumerActive(active: Boolean) = controller.setSpectrumConsumerActive(active)
+
     private var resultSeq = 0L
+    private var lyricsJob: Job? = null
+    private var lyricsTrackId: String? = null
 
     /** Re-runs the last import/scan action when the error sheet offers Retry. */
     private var retryAction: (() -> Unit)? = null
@@ -142,6 +170,17 @@ class AppViewModel(
         viewModelScope.launch {
             controller.snapshot.collect { snapshot ->
                 _state.update { it.copy(playback = snapshot) }
+                onPlaybackTrackChanged(snapshot.current?.id)
+            }
+        }
+        viewModelScope.launch {
+            controller.dsp.collect { dsp ->
+                _state.update { it.copy(dsp = dsp) }
+            }
+        }
+        viewModelScope.launch {
+            controller.lyricOffsets.collect { offsets ->
+                _state.update { it.copy(lyricOffsets = offsets) }
             }
         }
         viewModelScope.launch {
@@ -228,6 +267,72 @@ class AppViewModel(
                 queueItemsById = queueItems,
             )
         }
+        // Lyrics are reloaded by onPlaybackTrackChanged (track change) and by
+    // TagSaveCoordinator.reloadLyrics (tag edit of the current track).
+    }
+
+    // -----------------------------------------------------------------------
+    // M3: lyrics, lyric offset, DSP
+    // -----------------------------------------------------------------------
+
+    private fun onPlaybackTrackChanged(trackId: String?) {
+        if (trackId == lyricsTrackId) return
+        lyricsTrackId = trackId
+        lyricsJob?.cancel()
+        lyricsJob = null
+        if (trackId == null) {
+            _state.update { it.copy(lyrics = LyricsUiState.NoTrack) }
+        } else {
+            loadLyrics(trackId)
+        }
+    }
+
+    private fun loadLyrics(trackId: String) {
+        lyricsJob?.cancel()
+        _state.update { it.copy(lyrics = LyricsUiState.Loading(trackId)) }
+        lyricsJob = viewModelScope.launch {
+            val next = loadLyricsUiState(
+                trackId = trackId,
+                inspect = { gateway.inspectTrack(trackId) },
+                parse = Lyrics::parse,
+                mapSource = ::mapLyricsSource,
+            )
+            if (lyricsTrackId == trackId) {
+                _state.update { it.copy(lyrics = next) }
+            }
+        }
+    }
+
+    /** Retry loading the lyrics of the current track (error state action). */
+    fun retryLyrics() {
+        val trackId = lyricsTrackId ?: return
+        loadLyrics(trackId)
+    }
+
+    /** Applies [settings] to the live playback pipeline and persists them. */
+    fun setDsp(settings: DspSettings) = controller.setDsp(settings)
+
+    fun setEqEnabled(enabled: Boolean) =
+        controller.setDsp(controller.dsp.value.withEqEnabled(enabled))
+
+    fun selectEqPreset(presetId: String) =
+        controller.setDsp(controller.dsp.value.withEqPreset(presetId))
+
+    fun setEqBandGain(index: Int, gainDb: Double) =
+        controller.setDsp(controller.dsp.value.withEqBandGain(index, gainDb))
+
+    fun setLoudnessEnabled(enabled: Boolean) =
+        controller.setDsp(controller.dsp.value.withLoudnessEnabled(enabled))
+
+    fun resetDsp() = controller.setDsp(controller.dsp.value.resetToDefaults())
+
+    fun setLyricOffset(trackId: String, offsetMs: Long) =
+        controller.setLyricOffset(trackId, offsetMs)
+
+    /** Steps the per-track lyric offset by [deltaMs], clamped to ±10 s. */
+    fun adjustLyricOffset(trackId: String, deltaMs: Long) {
+        val current = controller.lyricOffsets.value[trackId] ?: 0L
+        controller.setLyricOffset(trackId, clampLyricOffset(current + deltaMs))
     }
 
     // -----------------------------------------------------------------------
@@ -678,7 +783,12 @@ class AppViewModel(
     // -----------------------------------------------------------------------
 
     suspend fun inspectTrack(trackId: String): TrackInspectionUi? {
-        val inspection = gateway.inspectTrack(trackId) ?: return null
+        val inspection = try {
+            gateway.inspectTrack(trackId)
+        } catch (t: Throwable) {
+            t.rethrowIfCancelled()
+            null
+        } ?: return null
         val track = _state.value.track(trackId) ?: return null
         return TrackInspectionUi(
             trackId = inspection.trackId,

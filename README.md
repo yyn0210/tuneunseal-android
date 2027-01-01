@@ -4,22 +4,25 @@ Android baseline for TuneUnseal: a local-first music player and tool that does *
 content, audio source, third-party protocol or decryption/export capability. Online search is provided
 only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host permissions.
 
-This repository is at **M2 — playback core, Media3 engine and playback UI shell**: the M0 engineering,
-compliance and CI baseline; M1 local library (M1-A persistent core, M1-B SAF library data layer, M1-C
-Compose local library UI); and M2 playback/queue, Media3/MediaSession system integration, Player,
-Queue and Settings pages. Lyrics/DSP/spectrum (M3), plugin runtime UI and plugin management (M4),
-online search/5-plugin integration/downloads (M5), auto-update v2 and release engineering (M6), and
-legal/final acceptance (M7) are not implemented yet.
+This repository is at **M3 — lyrics, immersive lyrics page, DSP equalizer and spectrum**: the M0
+engineering, compliance and CI baseline; M1 local library (M1-A persistent core, M1-B SAF library data
+layer, M1-C Compose local library UI); M2 playback/queue, Media3/MediaSession system integration,
+Player, Queue and Settings pages; and M3 LRC lyrics and offsets, full-screen immersive lyrics page,
+10-band equalizer/7 presets/loudness levelling on a Media3 `AudioProcessor` chain, 32-band PCM
+spectrum, and the Equalizer page. Plugin runtime UI and plugin management (M4), online search/5-plugin
+integration/downloads (M5), auto-update v2 and release engineering (M6), and legal/final acceptance
+(M7) are not implemented yet.
 
-## Status and scope (M0 + M1 + M2)
+## Status and scope (M0 + M1 + M2 + M3)
 
 - Application ID / package: `com.janeluo.tuneunseal`
 - Device range: `minSdk 28` (Android 9+), `targetSdk 36`, `compileSdk 36`; arm64-v8a physical devices
   and x86_64 emulators; JDK 17, Gradle 8.14.3, AGP 8.13.2, Kotlin 2.2.21
 - Modules: 9 `core/*` (incl. `core:designsystem` and `core:playback`) + 11 `feature/*` + `app`; M2
   implements `core:playback`, `feature:player`, `feature:settings`, `feature:home` mini-player
-  integration and `app` playback wiring; remaining feature modules stay placeholders until their
-  milestones
+  integration and `app` playback wiring; M3 implements `feature:lyrics`, `feature:equalizer`, DSP and
+  spectrum in `core:playback`/`core:model` and `app` playback wiring; remaining feature modules stay
+  placeholders until their milestones
 - Build logic: convention plugins in `build-logic/`; version catalog in `gradle/libs.versions.toml`
 - Plugin runtime: `core/plugin-host` implements ABI v2 on **Chicory 1.7.5** with full `WasiPreview1`;
   app runtime wiring is M4
@@ -65,24 +68,58 @@ legal/final acceptance (M7) are not implemented yet.
   - Tag edit metadata consistency: a successful tag save feeds the normalized final title/artist/
     album back into `PlaybackController.updateTrackMetadata`, refreshing the queue/current snapshot,
     MediaSession notification metadata and session persistence
+- **M3 lyrics, immersive lyrics page, DSP equalizer and spectrum**:
+  - `core:model`: `Lyrics` LRC parser/active-line/emphasis/seek/scroll/offset helpers and
+    `LyricOffsets`; `DspLogic` with the 7 desktop presets, 10 bands (31 Hz–16 kHz), ±12 dB clamp,
+    0.5 dB quantisation and `custom` detection; `DspSettings` persisted in `settings.json`
+  - `core:playback/dsp`: `DspProcessor` (10 RBJ peaking biquads with `Q = 1.41` run as DF2T on all
+    bands, loudness compressor −12 dB threshold / 4:1 / 5 ms attack / 100 ms release / −1 dBFS peak
+    limit, ~10 ms coefficient / wet-dry ramps preserving filter state to avoid clicks on live
+    changes), self-written radix-2 FFT `Spectrum`/`SpectrumAnalyzer` (2048 points, Hann window, 32
+    log bands 30 Hz–16 kHz, −60 dB floor; with bin-granular mapping 29 of 32 bands have an FFT bin
+    at 44.1 kHz (bands 0/2/4 have none) and 48 kHz (bands 0/1/3 have none) and those bands stay 0,
+    recorded as an unverified difference) and `SpectrumFeed` ring buffer (16 384 samples, batched mono push,
+    locked copy + lock-free FFT)
+  - `app/playback`: `DspAudioProcessor : BaseAudioProcessor` (PCM16/PCM_FLOAT, bit-exact bypass at
+    default settings, symmetric 16-bit scaling with full-range clamp, settings sanitized on main
+    thread, live updates, batched spectrum sampling also during bypass), `DspRenderersFactory`
+    injecting it into Media3's `DefaultAudioSink` chain (trimming → channelMapping → ToInt16 →
+    DspAudioProcessor → SilenceSkipping → Sonic; `enableFloatOutput=false`), `PlaybackController`
+    DSP/lyric-offset/spectrum flows with serial-IO persistence (`settings.json`,
+    `lyric_offsets.json`) and ~33 ms spectrum polling only while the Player page is RESUMED
+  - `feature:lyrics`: full-screen immersive lyrics page (`player/lyrics`) with active-line emphasis,
+    auto-centering scroll, tap-line seek, per-track offset −/+ 0.5 s (range ±10 s, reset), bottom
+    transport, ≥48dp lyric rows, loading/empty/error-retry/no-track states,
+    and forced lyric reload for the edited track after tag save
+  - `feature:equalizer`: Equalizer page (`equalizer`, reachable from Player and Settings → Sound)
+    with master EQ switch, loudness levelling switch, 7 preset chips + custom marker, 10 custom
+    Canvas vertical sliders (52×164dp touch area, 140dp track, 0.5 dB steps, TalkBack semantics),
+    exact numeric gain dialog (−12..+12 validation), reset and immediate apply/save; Player page adds
+    32-bar spectrum card and Lyrics/Equalizer entries with explicit content descriptions
+  - `core:designsystem`: all M3 en + zh-rCN strings (key/placeholder parity tested); no new
+    permissions, no `RECORD_AUDIO` (spectrum uses PCM, not `Visualizer`), no lock-screen lyrics
 - **Permissions**: manifest declares only `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
   `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `WAKE_LOCK` (`WAKE_LOCK` is used by ExoPlayer
   `setWakeMode(C.WAKE_MODE_LOCAL)` for local playback); no network, storage, location or record
-  permissions; local audio is accessed only through M1 SAF grants or app-accessible paths
+  permissions; local audio is accessed only through M1 SAF grants or app-accessible paths (M3 adds no
+  permissions and the manifest is unchanged from M2)
 - **Decisions and measured differences**: D5 — Android preserves pitch when changing speed (desktop
-  shifts pitch); invalid `playback_speed` falls back to `1.0`. D4 — on the API 34 x86_64 emulator
-  MP3/FLAC/WAV/OGG Vorbis/AAC M4A/AAC MP4/ALAC M4A play; AIFF is `UNSUPPORTED_FORMAT` with a localized
-  error card and no FFmpeg extension added (human decision pending). Full matrix and other Android
-  differences: [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
-  [`docs/m2-design-spec.md`](docs/m2-design-spec.md)
-- **Tests and checks**: 349 JVM unit tests across all modules (core:model 37, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 65, core:plugin-host 12, app 60); debug APK,
-  Android Lint (0 errors; all modules 49 warnings: :app 17 = 7 dependency/plugin-version notices + 10
-  code/manifest warnings, core:designsystem 31, feature:settings 1; version notices vary with the build
-  environment), CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (211 files) and
-  scanner regression tests pass locally. Emulator verification for M2 (D1 navigation, tag metadata refresh,
-  notification/lock-screen, media keys, D4 matrix) uses an isolated dedicated test AVD; evidence is
-  attached to the internal validation record, not committed here
+  shifts pitch); invalid `playback_speed` falls back to `1.0`. D4 (resolved, option A) — on the API
+  34 x86_64 emulator MP3/FLAC/WAV/OGG Vorbis/AAC M4A/AAC MP4/ALAC M4A play; AIFF is
+  `UNSUPPORTED_FORMAT` with a localized error card, accepted as a Media3 limitation and no FFmpeg
+  extension added. Full matrix and other Android differences:
+  [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
+  [`docs/m2-design-spec.md`](docs/m2-design-spec.md); M3 design/behavior spec:
+  [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
+- **Tests and checks**: 418 JVM unit tests across all modules (core:model 55, core:store 68,
+  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 12, app 75); debug APK,
+  Android Lint (0 errors; all modules 42 warnings: :app 10, core:designsystem 31, feature:settings 1),
+  CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (229 files, 215 text, 1
+  allowlisted binary, 13 synthetic wasm fixtures, 0 denylist rules) and scanner regression tests
+  (17 tests) pass locally. Emulator verification for M3 (Player spectrum, immersive lyrics + offset
+  persistence + track-switch refresh, Equalizer presets/sliders/dialog/loudness/reset, Settings entry,
+  en/zh, compact/wide) uses the isolated dedicated test AVD `tuneunseal_verify_api34`; screenshots and
+  UI hierarchy dumps are attached to the PRODUCT-175 validation record, not committed here
 - **Release builds** are **unsigned** (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and
   its regression tests
@@ -97,12 +134,18 @@ legal/final acceptance (M7) are not implemented yet.
    headphone/Bluetooth disconnect (`ACTION_AUDIO_BECOMING_NOISY`) are covered by pure policy/engine JVM
    tests and code review, not self-driven on the headless emulator; countdown expiry longer than a
    few seconds is JVM-tested (emulator exercised end-of-current stop).
-3. **Known parity differences** are recorded honestly in
+3. **M3 limitations**: no lock-screen lyrics (out of scope; MediaSession stays title/artist/progress);
+   spectrum comes from TuneUnseal's own decoded PCM (not system audio output) and therefore does not
+   reflect other apps; DSP/loudness apply to the local Media3 playback pipeline only; AIFF remains
+   unsupported per D4 option A; with bin-granular band mapping, 29 of 32 spectrum bands have an FFT
+   bin at 44.1 kHz (bands 0, 2 and 4 have none) and at 48 kHz (bands 0, 1 and 3 have none); those
+   bands stay 0 (unverified against desktop `spectrum.rs`).
+4. **Known parity differences** are recorded honestly in
    [`docs/parity-differences.md`](docs/parity-differences.md) (D5 pitch behavior, D4 AIFF on the
    measured emulator, no tray/global hotkeys, Android background/SAF constraints, exported
    MediaSessionService restricted by `PlaybackControllerAccess`, process-lifetime noisy receiver,
    asynchronous persistence semantics).
-4. `local.properties`, `.tupkg`, keystores and grading/test reports are git-ignored and never committed;
+5. `local.properties`, `.tupkg`, keystores and grading/test reports are git-ignored and never committed;
    no binary audio fixtures are committed.
 
 ## Repository layout
@@ -114,7 +157,7 @@ core/
   store/                     JSON persistence kernel (JsonStore, Store, field-level codecs) (M1-A)
   library/                   SAF scan/import, metadata, tag writeback, covers, M3U (M1-B)
   designsystem/              Design tokens, shared components, playback UI, en/zh strings (M1-C/M2)
-  playback/                  Pure playback engine, queue, sleep timer, focus policy (M2)
+  playback/                  Pure playback engine, queue, sleep timer, focus policy (M2), DSP/FFT/spectrum (M3)
   plugin-host/               Chicory 1.7.5 WASM plugin runtime + ABI v2 host (spike validated)
   online/                    Online search orchestration (M5+)
   update/                    Signed update checker/installer (M6+)
@@ -122,12 +165,14 @@ core/
 feature/
   home, library, playlists, search          M1-C Compose pages (+ M2 mini-player host)
   player, settings                          M2 Player/Queue and Settings pages
-  lyrics, equalizer, online, plugins, update  placeholders (later milestones)
+  lyrics, equalizer                           M3 Immersive lyrics and Equalizer pages
+  online, plugins, update                     placeholders (later milestones)
 build-logic/                 Convention plugins (application/library/library+compose)
 gradle/libs.versions.toml    Version catalog
 tools/                       third-party notices generator + fail-closed sensitive scan + scan tests
 docs/adr/                    Architecture decision records
 docs/m2-design-spec.md       M2 design and behavior specification
+docs/m3-design-spec.md       M3 lyrics/DSP/spectrum design and behavior specification
 docs/spikes/                 Recorded generic spike conclusions
 docs/parity-differences.md   Desktop v0.6.1 vs Android differences and test parity
 ```
@@ -139,8 +184,8 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 349 total)
-./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 49 warnings = :app 17, core:designsystem 31, feature:settings 1)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 418 total)
+./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 42 warnings = :app 10, core:designsystem 31, feature:settings 1)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
 ./gradlew clean assembleDebug testDebugUnitTest lintDebug sbom
@@ -285,6 +330,7 @@ instrumentation.
 
 - [`docs/adr/0001-tech-stack-and-plugin-runtime.md`](docs/adr/0001-tech-stack-and-plugin-runtime.md)
 - [`docs/m2-design-spec.md`](docs/m2-design-spec.md)
+- [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
 - [`docs/parity-differences.md`](docs/parity-differences.md)
 - [`docs/spikes/0001-chicory-art.md`](docs/spikes/0001-chicory-art.md)
 - Desktop alignment plan and full internal spike/validation evidence: Multica internal records and

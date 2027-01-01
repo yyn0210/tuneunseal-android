@@ -12,7 +12,9 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import android.os.Looper
+import com.janeluo.tuneunseal.model.DspSettings
 import com.janeluo.tuneunseal.model.QueueItem
+import com.janeluo.tuneunseal.playback.dsp.SpectrumFeed
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -44,6 +46,12 @@ class Media3Backend(
     private var player: ExoPlayer? = null
     private var pendingError: PlaybackError? = null
 
+    /** Audio-thread DSP/spectrum adapter shared by every ExoPlayer instance. */
+    private val dspProcessor = DspAudioProcessor()
+
+    /** Spectrum ring buffer fed post-DSP on the audio thread. */
+    val spectrumFeed: SpectrumFeed get() = dspProcessor.spectrumFeed
+
     private val listener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
             pendingError = mapError(error)
@@ -57,6 +65,7 @@ class Media3Backend(
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
         val created = ExoPlayer.Builder(context)
+            .setRenderersFactory(DspRenderersFactory(context, dspProcessor))
             .setAudioAttributes(attrs, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(false)
             // B8: local-playback wake mode uses the declared WAKE_LOCK
@@ -136,6 +145,24 @@ class Media3Backend(
         player?.volume = volume.coerceIn(0f, 1f)
     }
 
+    override fun setDsp(settings: DspSettings) {
+        dspProcessor.setDspSettings(settings)
+    }
+
+    /**
+     * Current 32-band spectrum snapshot; all zeros while not playing.
+     * [playing] must be read on the main thread by the caller; the FFT itself
+     * only touches the thread-safe [dspProcessor] spectrum ring and can run on
+     * a background dispatcher.
+     */
+    fun spectrumSnapshot(playing: Boolean): FloatArray =
+        dspProcessor.spectrumFeed.snapshot(playing)
+
+    /** Clears the spectrum history immediately (pause/stop/skip). */
+    fun clearSpectrum() {
+        dspProcessor.spectrumFeed.clear()
+    }
+
     override fun positionMs(): Long {
         val p = player ?: return 0L
         return p.currentPosition.coerceAtLeast(0L)
@@ -166,6 +193,7 @@ class Media3Backend(
         player?.release()
         player = null
         pendingError = null
+        dspProcessor.spectrumFeed.clear()
     }
 
     fun resolveUri(path: String): Uri {

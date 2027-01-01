@@ -193,7 +193,10 @@ data class DspSettings(
 ) {
     fun sanitized(): DspSettings {
         val gains = normalizeEqGains(eqGainsDb)
-        val preset = if (eqPreset != "custom" && eqPreset(eqPreset) == null) "flat" else eqPreset
+        // Recompute the displayed preset from the actual gains so external
+        // edits (settings.json) or stale preset ids can never show a built-in
+        // preset name whose gains do not match.
+        val preset = eqPresetIdForGains(gains)
         return copy(eqGainsDb = gains, eqPreset = preset)
     }
 

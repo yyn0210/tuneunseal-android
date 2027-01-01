@@ -3,6 +3,7 @@ package com.janeluo.tuneunseal.feature.player
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,10 +49,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +62,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -80,8 +88,15 @@ import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
 import com.janeluo.tuneunseal.designsystem.model.formatSleepRemaining
 import com.janeluo.tuneunseal.model.PlayMode
 import com.janeluo.tuneunseal.model.playbackSpeedLabel
+import com.janeluo.tuneunseal.playback.dsp.SPECTRUM_BANDS
 import com.janeluo.tuneunseal.playback.PlaybackInterruption
 import com.janeluo.tuneunseal.playback.PlaybackSnapshot
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /** Full-screen player page; driven entirely by [PlaybackSnapshot] and callbacks. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -106,11 +121,36 @@ fun PlayerScreen(
     onSetSleepMinutes: (Int) -> Unit,
     onSetSleepAfterCurrent: () -> Unit,
     onClearSleepTimer: () -> Unit,
+    spectrumFlow: StateFlow<FloatArray> = MutableStateFlow(FloatArray(SPECTRUM_BANDS)),
+    onSpectrumVisibilityChanged: (Boolean) -> Unit = {},
+    onOpenLyrics: () -> Unit,
+    onOpenEqualizer: () -> Unit,
 ) {
     val current = snapshot.current
     var showSpeedSheet by rememberSaveable { mutableStateOf(false) }
     var showSleepSheet by rememberSaveable { mutableStateOf(false) }
     val reduceMotion = LocalReduceMotion.current
+    val spectrum by spectrumFlow.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> onSpectrumVisibilityChanged(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> onSpectrumVisibilityChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onSpectrumVisibilityChanged(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onSpectrumVisibilityChanged(false)
+        }
+    }
+    val lyricsEntryCd = stringResource(R.string.player_lyrics_entry)
+    val equalizerEntryCd = stringResource(R.string.player_equalizer_entry)
 
     Scaffold(
         topBar = {
@@ -453,7 +493,36 @@ fun PlayerScreen(
                                         Spacer(Modifier.width(6.dp))
                                         Text(queueCd)
                                     }
+                                    OutlinedButton(
+                                        onClick = onOpenLyrics,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .semantics { contentDescription = lyricsEntryCd },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lyrics,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(lyricsEntryCd)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenEqualizer,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .semantics { contentDescription = equalizerEntryCd },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Equalizer,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(equalizerEntryCd)
+                                    }
                                 }
+                                SpectrumPanel(spectrum = spectrum)
                             }
                         }
 
@@ -514,6 +583,68 @@ fun PlayerScreen(
             },
             onDismiss = { showSleepSheet = false },
         )
+    }
+}
+
+@Composable
+private fun SpectrumPanel(
+    spectrum: FloatArray,
+    modifier: Modifier = Modifier,
+) {
+    val barColor = MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val description = stringResource(R.string.player_spectrum_cd)
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics {
+                contentDescription = description
+            },
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.player_spectrum_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+            ) {
+                val bands = SPECTRUM_BANDS
+                val gap = size.width * 0.01f
+                val barWidth = ((size.width - gap * (bands - 1)) / bands).coerceAtLeast(1f)
+                val radius = CornerRadius(barWidth * 0.35f, barWidth * 0.35f)
+                for (i in 0 until bands) {
+                    val x = i * (barWidth + gap)
+                    drawRoundRect(
+                        color = trackColor,
+                        topLeft = Offset(x, 0f),
+                        size = Size(barWidth, size.height),
+                        cornerRadius = radius,
+                    )
+                    val raw = spectrum.getOrElse(i) { 0f }.coerceIn(0f, 1f)
+                    val magnitude = kotlin.math.sqrt(raw)
+                    val barHeight = (size.height * magnitude).coerceAtLeast(if (raw > 0f) 2f else 0f)
+                    if (barHeight > 0f) {
+                        drawRoundRect(
+                            color = barColor,
+                            topLeft = Offset(x, size.height - barHeight),
+                            size = Size(barWidth, barHeight),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

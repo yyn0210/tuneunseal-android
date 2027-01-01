@@ -70,12 +70,14 @@ class PlaybackStorageTest {
             positionMs = 1234L,
         )
         var historyTop: String? = "track-0"
+        var lyricOffsets: Map<String, Long> = mapOf("track-0" to 500L)
         var failNextLoadSettings = false
         var failNextSave = false
         var failNextHistory = false
         val savedSettings = ArrayList<Settings>()
         val savedSessions = ArrayList<SessionState>()
         val recorded = ArrayList<Pair<String, Long>>()
+        val savedLyricOffsets = ArrayList<Map<String, Long>>()
 
         override fun loadSettings(): Settings {
             calls.add("loadSettings")
@@ -120,6 +122,17 @@ class PlaybackStorageTest {
             }
             recorded.add(trackId to atMs)
         }
+
+        override fun loadLyricOffsets(): Map<String, Long> {
+            calls.add("loadLyricOffsets")
+            return lyricOffsets
+        }
+
+        override fun saveLyricOffsets(offsets: Map<String, Long>) {
+            calls.add("saveLyricOffsets")
+            savedLyricOffsets.add(offsets)
+            lyricOffsets = offsets
+        }
     }
 
     private class Harness {
@@ -160,7 +173,10 @@ class PlaybackStorageTest {
 
         h.io.runAll()
 
-        assertEquals(listOf("loadSettings", "loadSession", "loadHistoryTop"), h.backend.calls)
+        assertEquals(
+            listOf("loadSettings", "loadSession", "loadHistoryTop", "loadLyricOffsets"),
+            h.backend.calls,
+        )
         assertTrue(sanitizeCalled)
         assertTrue(sanitizeCalledInsideIo)
         // Result is posted to main, not applied on the IO thread.
@@ -171,6 +187,20 @@ class PlaybackStorageTest {
         assertEquals(h.backend.settings, loaded!!.settings)
         assertEquals(h.backend.session, loaded!!.session)
         assertEquals("track-0", loaded!!.historyTop)
+        assertEquals(mapOf("track-0" to 500L), loaded!!.lyricOffsets)
+    }
+
+    @Test
+    fun lyric_offset_writes_run_on_io_and_preserve_order() {
+        val h = Harness()
+        h.storage.loadStartup { }
+        h.storage.saveLyricOffsets(mapOf("track-0" to 500L))
+        h.storage.saveLyricOffsets(emptyMap())
+
+        assertTrue(h.backend.savedLyricOffsets.isEmpty())
+        h.io.runAll()
+
+        assertEquals(listOf(mapOf("track-0" to 500L), emptyMap<String, Long>()), h.backend.savedLyricOffsets)
     }
 
     @Test

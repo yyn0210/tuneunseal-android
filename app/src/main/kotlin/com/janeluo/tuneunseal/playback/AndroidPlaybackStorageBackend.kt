@@ -33,4 +33,10 @@ internal class AndroidPlaybackStorageBackend(
     override fun recordHistory(trackId: String, atMs: Long) {
         store.recordHistory(trackId, atMs)
     }
+
+    override fun loadLyricOffsets(): Map<String, Long> = store.loadLyricOffsets()
+
+    override fun saveLyricOffsets(offsets: Map<String, Long>) {
+        store.saveLyricOffsets(offsets)
+    }
 }

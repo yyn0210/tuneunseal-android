@@ -420,4 +420,62 @@
     <string name="settings_about_version">Version %1$s</string>
     <string name="settings_about_offline">All library data stays on this device. No account or telemetry.</string>
     <string name="settings_about_compliance">No built-in audio sources, accounts, telemetry or ads. Online search and plugins will be driven by user-installed plugins in later milestones.</string>
+
+    <!-- M3: lyrics, immersive lyrics, equalizer, spectrum -->
+    <string name="player_lyrics_entry">Lyrics</string>
+    <string name="player_equalizer_entry">Equalizer</string>
+    <string name="player_spectrum_title">Spectrum</string>
+    <string name="player_spectrum_cd">Audio spectrum</string>
+
+    <string name="lyrics_loading">Loading lyrics…</string>
+    <string name="lyrics_error_title">Couldn\'t load lyrics</string>
+    <string name="lyrics_error_desc">The lyrics for this track couldn\'t be read. Try again.</string>
+    <string name="lyrics_empty_title">No lyrics</string>
+    <string name="lyrics_empty_desc">This track has no embedded lyrics or same-name .lrc file.</string>
+    <string name="lyrics_no_track_title">Nothing playing</string>
+    <string name="lyrics_no_track_desc">Start a track to see its lyrics here.</string>
+    <string name="lyrics_offset_label">Offset</string>
+    <string name="lyrics_offset_cd">Lyric offset %1$s</string>
+    <string name="lyrics_offset_minus_cd">Lyrics earlier by 0.5 seconds</string>
+    <string name="lyrics_offset_plus_cd">Lyrics later by 0.5 seconds</string>
+    <string name="lyrics_offset_reset">Reset</string>
+    <string name="lyrics_offset_reset_cd">Reset lyric offset</string>
+    <string name="lyrics_offset_range">Range -10.0 to +10.0 s</string>
+    <string name="lyrics_seek_line_cd">Seek to this lyric line</string>
+    <string name="lyrics_source_embedded">Embedded lyrics</string>
+    <string name="lyrics_source_sidecar">Same-name .lrc</string>
+
+    <string name="equalizer_title">Equalizer</string>
+    <string name="eq_live_hint">Changes apply to playback immediately and are saved automatically.</string>
+    <string name="eq_master_title">Equalizer</string>
+    <string name="eq_master_desc">Turn off to bypass all EQ bands and keep the audio untouched.</string>
+    <string name="eq_presets_title">Presets</string>
+    <string name="eq_preset_flat">Flat</string>
+    <string name="eq_preset_pop">Pop</string>
+    <string name="eq_preset_rock">Rock</string>
+    <string name="eq_preset_jazz">Jazz</string>
+    <string name="eq_preset_classical">Classical</string>
+    <string name="eq_preset_bass_boost">Bass Boost</string>
+    <string name="eq_preset_vocal">Vocal</string>
+    <string name="eq_preset_custom">Custom</string>
+    <string name="eq_bands_title">10-band equalizer</string>
+    <string name="eq_bands_desc">31 Hz – 16 kHz, -12 to +12 dB in 0.5 dB steps. Drag a slider or tap a value to edit it.</string>
+    <string name="eq_band_freq">%1$s Hz</string>
+    <string name="eq_band_gain_value">%1$s dB</string>
+    <string name="eq_band_slider_cd">%1$s Hz gain</string>
+    <string name="eq_band_edit_cd">Edit %1$s Hz gain, current %2$s dB</string>
+    <string name="eq_gain_dialog_title">%1$s Hz gain (dB)</string>
+    <string name="eq_gain_dialog_hint">Enter a value from -12.0 to +12.0</string>
+    <string name="eq_gain_dialog_invalid">Enter a number from -12.0 to +12.0.</string>
+    <string name="eq_dialog_apply">Apply</string>
+    <string name="eq_dialog_cancel">Cancel</string>
+    <string name="eq_loudness_title">Loudness levelling</string>
+    <string name="eq_loudness_desc">Evens out quiet and loud passages and limits peaks to -1 dBFS.</string>
+    <string name="eq_reset">Reset</string>
+    <string name="eq_reset_cd">Reset equalizer to defaults</string>
+    <string name="settings_equalizer_title">Equalizer &amp; effects</string>
+    <string name="settings_equalizer_desc">10-band equalizer, presets and loudness levelling.</string>
+    <string name="eq_band_scale_hint">-12 dB (bottom) to +12 dB (top)</string>
+    <string name="eq_preset_custom_hint">Custom gains do not match a built-in preset yet.</string>
+    <string name="settings_section_sound">Sound</string>
 </resources>

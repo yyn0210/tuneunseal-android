@@ -50,13 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -86,6 +86,7 @@ import com.janeluo.tuneunseal.designsystem.model.buildPlaylistUiModels
 import com.janeluo.tuneunseal.designsystem.model.notificationPermissionState
 import com.janeluo.tuneunseal.designsystem.model.playbackProgressFraction
 import com.janeluo.tuneunseal.designsystem.model.shouldShowMiniPlayer
+import com.janeluo.tuneunseal.feature.equalizer.EqualizerScreen
 import com.janeluo.tuneunseal.feature.home.HomeScreen
 import com.janeluo.tuneunseal.feature.library.AlbumDetailScreen
 import com.janeluo.tuneunseal.feature.library.ArtistDetailScreen
@@ -93,6 +94,7 @@ import com.janeluo.tuneunseal.feature.library.FavoritesScreen
 import com.janeluo.tuneunseal.feature.library.LibraryScreen
 import com.janeluo.tuneunseal.feature.library.RecentScreen
 import com.janeluo.tuneunseal.feature.library.TagEditScreen
+import com.janeluo.tuneunseal.feature.lyrics.ImmersiveLyricsScreen
 import com.janeluo.tuneunseal.feature.player.PlayerScreen
 import com.janeluo.tuneunseal.feature.player.QueueAddTracksScreen
 import com.janeluo.tuneunseal.feature.player.QueueScreen
@@ -110,6 +112,8 @@ object Routes {
     const val LIBRARY = "library"
     const val SETTINGS = "settings"
     const val PLAYER = "player"
+    const val LYRICS = "player/lyrics"
+    const val EQUALIZER = "equalizer"
     const val QUEUE = "queue"
     const val QUEUE_ADD = "queue/add-tracks"
     const val PLAYLISTS = "playlists"
@@ -561,6 +565,8 @@ fun TuneUnsealApp(
         }
         val showMini = shouldShowMiniPlayer(playback.current != null, playback.queueLen) &&
             currentRoute != Routes.PLAYER &&
+            currentRoute != Routes.LYRICS &&
+            currentRoute != Routes.EQUALIZER &&
             currentRoute != Routes.QUEUE &&
             !selectionActive
 
@@ -860,6 +866,9 @@ private fun AppNavHost(
                 onSetSpeed = onSetSpeed,
                 onOpenNotificationSettings = onOpenNotificationSettings,
                 onClearCache = onClearCache,
+                onOpenEqualizer = {
+                    navController.navigate(Routes.EQUALIZER) { launchSingleTop = true }
+                },
             )
         }
         composable(Routes.PLAYLISTS) {
@@ -1125,6 +1134,54 @@ private fun AppNavHost(
                 onSetSleepMinutes = onSetSleepMinutes,
                 onSetSleepAfterCurrent = onSetSleepAfterCurrent,
                 onClearSleepTimer = onClearSleepTimer,
+                spectrumFlow = viewModel.spectrum,
+                onSpectrumVisibilityChanged = viewModel::setSpectrumConsumerActive,
+                onOpenLyrics = {
+                    navController.navigate(Routes.LYRICS) { launchSingleTop = true }
+                },
+                onOpenEqualizer = {
+                    navController.navigate(Routes.EQUALIZER) { launchSingleTop = true }
+                },
+            )
+        }
+        composable(Routes.LYRICS) {
+            val current = playback.current
+            val libraryTrack = current?.let { state.track(it.id) }
+            val trackTitle = libraryTrack?.title?.takeIf { it.isNotBlank() }
+                ?: current?.title?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.unknown_title)
+            val trackArtist = (libraryTrack?.artist ?: current?.artist).orEmpty()
+            val trackId = current?.id
+            ImmersiveLyricsScreen(
+                snapshot = playback,
+                trackTitle = trackTitle,
+                trackArtist = trackArtist,
+                lyrics = state.lyrics,
+                offsetMs = trackId?.let { state.lyricOffsets[it] } ?: 0L,
+                onBack = back,
+                onSeekLine = viewModel::seekTo,
+                onStepOffset = { delta ->
+                    trackId?.let { viewModel.adjustLyricOffset(it, delta) }
+                },
+                onResetOffset = {
+                    trackId?.let { viewModel.setLyricOffset(it, 0L) }
+                },
+                onRetryLyrics = viewModel::retryLyrics,
+                onPrevious = onPreviousTrack,
+                onTogglePlayPause = onTogglePlayPause,
+                onNext = onNextTrack,
+                onSeek = viewModel::seekTo,
+            )
+        }
+        composable(Routes.EQUALIZER) {
+            EqualizerScreen(
+                dsp = state.dsp,
+                onBack = back,
+                onSetEqEnabled = viewModel::setEqEnabled,
+                onSelectPreset = viewModel::selectEqPreset,
+                onSetBandGain = viewModel::setEqBandGain,
+                onSetLoudnessEnabled = viewModel::setLoudnessEnabled,
+                onReset = viewModel::resetDsp,
             )
         }
         composable(Routes.QUEUE) {

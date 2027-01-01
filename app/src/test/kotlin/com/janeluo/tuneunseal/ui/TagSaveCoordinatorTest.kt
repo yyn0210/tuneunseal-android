@@ -13,6 +13,7 @@ class TagSaveCoordinatorTest {
     fun successful_save_updates_playback_with_final_normalized_values_then_refreshes_library() = runBlocking {
         val events = ArrayList<String>()
         var savedPlaybackArgs: List<String>? = null
+        val reloaded = ArrayList<String>()
         val coordinator = TagSaveCoordinator(
             editTags = { trackId, edit ->
                 events.add("edit:$trackId")
@@ -31,6 +32,10 @@ class TagSaveCoordinatorTest {
                 events.add("playback:$id")
                 savedPlaybackArgs = listOf(id, title, artist, album)
             },
+            reloadLyrics = { trackId ->
+                events.add("lyrics:$trackId")
+                reloaded.add(trackId)
+            },
         )
 
         coordinator.save(
@@ -39,7 +44,10 @@ class TagSaveCoordinatorTest {
         )
 
         assertEquals(listOf("t1", "New Title", "New Artist", "New Album"), savedPlaybackArgs)
-        assertEquals(listOf("edit:t1", "playback:t1", "refresh"), events)
+        // Lyrics are force-reloaded after the library refresh for the edited
+        // track so Ready/NoLyrics/Error states all pick up new embedded lyrics.
+        assertEquals(listOf("t1"), reloaded)
+        assertEquals(listOf("edit:t1", "playback:t1", "refresh", "lyrics:t1"), events)
     }
 
     @Test
@@ -52,6 +60,7 @@ class TagSaveCoordinatorTest {
             },
             refreshLibrary = { events.add("refresh") },
             updatePlaybackMetadata = { _, _, _, _ -> events.add("playback") },
+            reloadLyrics = { events.add("lyrics:$it") },
         )
 
         var thrown: Throwable? = null

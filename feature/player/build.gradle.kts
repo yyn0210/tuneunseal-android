@@ -7,4 +7,5 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:playback"))
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
 }

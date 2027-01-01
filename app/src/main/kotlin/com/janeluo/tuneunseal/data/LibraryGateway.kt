@@ -51,6 +51,11 @@ interface LibraryGateway {
     suspend fun toggleFavorite(trackId: String): Boolean
     suspend fun setFavorite(trackIds: List<String>, favorite: Boolean)
     suspend fun clearHistory()
+    /**
+     * Reads the current track details/lyrics. Returns `null` when the track
+     * does not exist in the library; a real read failure throws so callers can
+     * show a retryable error instead of "no lyrics".
+     */
     suspend fun inspectTrack(trackId: String): TrackInspection?
     suspend fun editTags(trackId: String, edit: TrackTagEdit): TagEditResult
     /** Clears cached files only; returns how many files were removed. */
@@ -169,11 +174,8 @@ class AndroidLibraryGateway(context: Context) : LibraryGateway {
 
     override suspend fun inspectTrack(trackId: String): TrackInspection? = withContext(Dispatchers.IO) {
         val track = store.loadLibrary().tracks.firstOrNull { it.id == trackId } ?: return@withContext null
-        try {
-            manager.inspectTrack(track)
-        } catch (_: Exception) {
-            null
-        }
+        // Read failures propagate to the caller (retryable error state).
+        manager.inspectTrack(track)
     }
 
     override suspend fun editTags(trackId: String, edit: TrackTagEdit): TagEditResult =

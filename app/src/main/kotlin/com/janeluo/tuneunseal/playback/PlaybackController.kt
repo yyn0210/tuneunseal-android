@@ -18,9 +18,12 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import com.janeluo.tuneunseal.R
 import com.janeluo.tuneunseal.core.designsystem.R as DsR
+import com.janeluo.tuneunseal.model.DspSettings
 import com.janeluo.tuneunseal.model.PlayMode
 import com.janeluo.tuneunseal.model.QueueItem
 import com.janeluo.tuneunseal.model.Settings
+import com.janeluo.tuneunseal.model.clampLyricOffset
+import com.janeluo.tuneunseal.playback.dsp.SPECTRUM_BANDS
 import com.janeluo.tuneunseal.model.sanitizePlaybackSpeed
 import com.janeluo.tuneunseal.store.Store
 import com.janeluo.tuneunseal.store.StoreRoots
@@ -88,6 +91,18 @@ class PlaybackController private constructor(
     private val _historyEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val historyEvents: SharedFlow<Unit> = _historyEvents.asSharedFlow()
 
+    /** Live DSP settings (10-band EQ + loudness), persisted in `settings.json`. */
+    private val _dsp = MutableStateFlow(Settings().dsp())
+    val dsp: StateFlow<DspSettings> = _dsp.asStateFlow()
+
+    /** Per-track lyric offsets in ms (`lyric_offsets.json`), non-zero only. */
+    private val _lyricOffsets = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val lyricOffsets: StateFlow<Map<String, Long>> = _lyricOffsets.asStateFlow()
+
+    /** 32-band post-DSP spectrum snapshot, updated at ~30 fps while the player UI is visible and playing. */
+    private val _spectrum = MutableStateFlow(FloatArray(SPECTRUM_BANDS))
+    val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
+
     private val backend = Media3Backend(appContext)
     private val storage = PlaybackStorage(
         backend = AndroidPlaybackStorageBackend(store),
@@ -109,6 +124,11 @@ class PlaybackController private constructor(
 
     private var tickJob: Job? = null
     private var sessionRetryJob: Job? = null
+    private var spectrumJob: Job? = null
+    /** True only while the player page is visible/resumed and collecting the spectrum. */
+    private var spectrumConsumerActive = false
+    private var dspUserAdjusted = false
+    private var lyricOffsetsAdjusted = false
     private var serviceAttached = false
     private var hasAudioFocus = false
     private var lastPublishedKey: String? = null
@@ -201,13 +221,24 @@ class PlaybackController private constructor(
         storage.loadStartup(
             sanitizeSession = { saved -> PlaybackSession.sanitize(saved, backend::sourceExists) },
         ) { loaded ->
+            if (!lyricOffsetsAdjusted) {
+                _lyricOffsets.value = loaded.lyricOffsets
+            }
             if (interactionGeneration != generation) {
+                if (!dspUserAdjusted) {
+                    val safeDsp = loaded.settings.dsp().sanitized()
+                    _dsp.value = safeDsp
+                    backend.setDsp(safeDsp)
+                }
                 engine.applyPersistedPreferences(loaded.settings, loaded.historyTop)
                 lastPublishedKey = null
                 publishSnapshot()
                 if (!initial) ensureTickLoop()
                 return@loadStartup
             }
+            val initialDsp = loaded.settings.dsp().sanitized()
+            _dsp.value = initialDsp
+            backend.setDsp(initialDsp)
             val fresh = buildEngine(loaded.settings, loaded.historyTop)
             fresh.setVolume(loaded.settings.volume.toFloat())
             fresh.setMuted(loaded.settings.muted)
@@ -253,6 +284,11 @@ class PlaybackController private constructor(
         tickJob = null
         sessionRetryJob?.cancel()
         sessionRetryJob = null
+        spectrumJob?.cancel()
+        spectrumJob = null
+        spectrumConsumerActive = false
+        backend.clearSpectrum()
+        publishSpectrum(FloatArray(SPECTRUM_BANDS))
         // Capture the final immutable session, serialize it behind queued
         // writes on the IO executor and await its completion with a short
         // bounded timeout (the write continues on IO if it overruns) before
@@ -305,6 +341,56 @@ class PlaybackController private constructor(
         publishSnapshot(forcePlayer)
         startServiceIfPlaying()
         ensureTickLoop()
+        syncSpectrumLoop()
+    }
+
+    /**
+     * Enables/disables the spectrum poll loop from the player page lifecycle.
+     * The loop only runs while the player UI is visible AND playback is
+     * active; the FFT itself runs off the main thread with reused buffers.
+     */
+    fun setSpectrumConsumerActive(active: Boolean) = runOnMain {
+        if (spectrumConsumerActive == active) return@runOnMain
+        spectrumConsumerActive = active
+        syncSpectrumLoop()
+    }
+
+    /**
+     * Keeps the ~30 fps spectrum job aligned with the playback state and the
+     * player UI visibility. While paused/stopped or while no UI is collecting
+     * the spectrum, the job is cancelled, the ring buffer cleared and the
+     * published snapshot reset to all zeros.
+     */
+    private fun syncSpectrumLoop() {
+        if (!spectrumConsumerActive || !engine.snapshot().isPlaying) {
+            spectrumJob?.cancel()
+            spectrumJob = null
+            backend.clearSpectrum()
+            publishSpectrum(FloatArray(SPECTRUM_BANDS))
+            return
+        }
+        if (spectrumJob?.isActive == true) return
+        spectrumJob = scope.launch {
+            while (isActive) {
+                if (!spectrumConsumerActive || !engine.snapshot().isPlaying) break
+                val playing = engine.snapshot().isPlaying
+                val levels = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    backend.spectrumSnapshot(playing)
+                }
+                if (!spectrumConsumerActive || !engine.snapshot().isPlaying) break
+                publishSpectrum(levels)
+                delay(SPECTRUM_FRAME_MS)
+            }
+            spectrumJob = null
+            backend.clearSpectrum()
+            publishSpectrum(FloatArray(SPECTRUM_BANDS))
+        }
+    }
+
+    private fun publishSpectrum(levels: FloatArray) {
+        val current = _spectrum.value
+        if (current.size == levels.size && current.contentEquals(levels)) return
+        _spectrum.value = levels
     }
 
     private fun startServiceIfPlaying() {
@@ -330,6 +416,7 @@ class PlaybackController private constructor(
                 engine.tick()
                 syncFocusWithState()
                 publishSnapshot()
+                syncSpectrumLoop()
                 val after = engine.snapshot()
                 if (!after.isPlaying && after.sleepRemainingMs == null) {
                     // The loop is about to stop while paused; hand any pending
@@ -698,6 +785,35 @@ class PlaybackController private constructor(
         commit(tick = false)
     }
 
+    /**
+     * Applies DSP settings immediately (live on the audio thread) and
+     * persists them to `settings.json`. Defaults (flat gains, loudness off)
+     * keep the audio path in bit-exact bypass.
+     */
+    fun setDsp(settings: DspSettings) = runOnMain {
+        noteUserInteraction()
+        dspUserAdjusted = true
+        val safe = settings.sanitized()
+        _dsp.value = safe
+        engine.setDsp(safe)
+        persistSettings { it.applyDsp(safe) }
+        commit(tick = false)
+    }
+
+    /**
+     * Sets the per-track lyric offset (clamped to ±10 s, zero removes the
+     * entry) and persists `lyric_offsets.json` on the storage IO executor.
+     */
+    fun setLyricOffset(trackId: String, offsetMs: Long) = runOnMain {
+        if (trackId.isBlank()) return@runOnMain
+        lyricOffsetsAdjusted = true
+        val clamped = clampLyricOffset(offsetMs)
+        val next = _lyricOffsets.value.toMutableMap()
+        if (clamped == 0L) next.remove(trackId) else next[trackId] = clamped
+        _lyricOffsets.value = next
+        storage.saveLyricOffsets(next)
+    }
+
     // -----------------------------------------------------------------------
     // Sleep timer
     // -----------------------------------------------------------------------
@@ -822,6 +938,7 @@ class PlaybackController private constructor(
 
     companion object {
         private const val TICK_MS = 100L
+        private const val SPECTRUM_FRAME_MS = 33L
         private const val SERVICE_DESTROY_FLUSH_TIMEOUT_MS = 500L
         private const val TAG = "TuneUnsealPlayback"
 

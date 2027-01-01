@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -67,6 +68,7 @@ fun SettingsScreen(
     onSetSpeed: (Double) -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onClearCache: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showModeSheet by remember { mutableStateOf(false) }
@@ -74,6 +76,7 @@ fun SettingsScreen(
     val pagePadding = pageHorizontalPadding()
     val modeLabel = playModeLabel(snapshot.mode)
     val speedLabel = playbackSpeedLabel(snapshot.speed)
+    val equalizerTitle = stringResource(R.string.settings_equalizer_title)
 
     Scaffold(
         modifier = modifier,
@@ -163,6 +166,24 @@ fun SettingsScreen(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                SettingsSection(title = stringResource(R.string.settings_section_sound)) {
+                    SettingsRow(
+                        title = equalizerTitle,
+                        supporting = stringResource(R.string.settings_equalizer_desc),
+                        onClick = onOpenEqualizer,
+                        modifier = Modifier.semantics { contentDescription = equalizerTitle },
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                     )
