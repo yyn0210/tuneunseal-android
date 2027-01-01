@@ -53,6 +53,12 @@ interface PlaybackBackend {
 
     fun setVolume(volume: Float)
 
+    /**
+     * Live DSP parameters (EQ + loudness). Backends that do not process audio
+     * (JVM test fakes) keep the default no-op implementation.
+     */
+    fun setDsp(settings: com.janeluo.tuneunseal.model.DspSettings) {}
+
     fun positionMs(): Long
 
     fun durationMs(): Long
@@ -79,8 +85,8 @@ interface PlaybackBackend {
  * `crates/tuneunseal-player/src/engine.rs` (`EngineCore`) with Android
  * differences documented in `docs/parity-differences.md`:
  * - D5: speed changes preserve pitch (backend `PlaybackParameters(speed, 1f)`);
- * - sleep timer, speed and DSP are runtime-only; `session.json` saves queue,
- *   current index and position.
+ * - sleep timer is runtime-only; `session.json` saves queue, current index
+ *   and position, while speed/volume/DSP live in `settings.json`.
  */
 class PlaybackEngine(
     private val backend: PlaybackBackend,
@@ -114,6 +120,7 @@ class PlaybackEngine(
     private var volumeAdjusted = false
     private var mutedAdjusted = false
     private var speedAdjusted = false
+    private var dspAdjusted = false
     private var lastError: PlaybackError? = null
     private var interruption: PlaybackInterruption? = null
 
@@ -256,6 +263,7 @@ class PlaybackEngine(
         if (!mutedAdjusted) muted = settings.muted
         if (!volumeAdjusted || !mutedAdjusted) backend.setVolume(effectiveVolume())
         if (!speedAdjusted) applySpeed(settings.playbackSpeed, markAdjusted = false)
+        if (!dspAdjusted) backend.setDsp(settings.dsp())
         if (!historyTouched && historyTop != null) {
             lastHistoryTop = historyTop
         }
@@ -486,6 +494,16 @@ class PlaybackEngine(
     /** Changes speed without reloading or resetting the stream (sanitized to presets). */
     fun setSpeed(speed: Double) {
         applySpeed(speed, markAdjusted = true)
+    }
+
+    /**
+     * Applies DSP settings (10-band EQ + loudness) live without reloading or
+     * resetting the stream. A fresh backend starts in bit-exact bypass until
+     * the first call.
+     */
+    fun setDsp(settings: com.janeluo.tuneunseal.model.DspSettings) {
+        dspAdjusted = true
+        backend.setDsp(settings.sanitized())
     }
 
     private fun applySpeed(speed: Double, markAdjusted: Boolean) {

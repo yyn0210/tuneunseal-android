@@ -22,12 +22,15 @@ internal interface PlaybackStorageBackend {
     fun saveSession(session: SessionState)
     fun loadHistoryTop(): String?
     fun recordHistory(trackId: String, atMs: Long)
+    fun loadLyricOffsets(): Map<String, Long> = emptyMap()
+    fun saveLyricOffsets(offsets: Map<String, Long>) = Unit
 }
 
 internal data class StartupPlaybackState(
     val settings: Settings,
     val session: SessionState,
     val historyTop: String?,
+    val lyricOffsets: Map<String, Long> = emptyMap(),
 )
 
 /** Serial background executor used for all playback persistence work. */
@@ -164,7 +167,13 @@ internal class PlaybackStorage(
                 onError("loadHistoryTop", t)
                 null
             }
-            val loaded = StartupPlaybackState(settings, sanitized, historyTop)
+            val lyricOffsets = try {
+                backend.loadLyricOffsets()
+            } catch (t: Throwable) {
+                onError("loadLyricOffsets", t)
+                emptyMap()
+            }
+            val loaded = StartupPlaybackState(settings, sanitized, historyTop, lyricOffsets)
             postToMain { onLoaded(loaded) }
         }
     }
@@ -244,6 +253,17 @@ internal class PlaybackStorage(
             postToMain {
                 if (ok) onHistoryChanged()
                 onResult(ok)
+            }
+        }
+    }
+
+    /** Replaces `lyric_offsets.json` with the given per-track offset map. */
+    fun saveLyricOffsets(offsets: Map<String, Long>) {
+        io.submit {
+            try {
+                backend.saveLyricOffsets(offsets)
+            } catch (t: Throwable) {
+                onError("saveLyricOffsets", t)
             }
         }
     }

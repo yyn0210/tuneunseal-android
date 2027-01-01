@@ -21,7 +21,7 @@ honestly instead of claiming parity.
 | Supported device range | Windows/macOS desktop | Android 9+ (`minSdk 28`, `targetSdk/compileSdk 36`); arm64-v8a physical devices and x86_64 emulators; API 26/27 (Android 8.0/8.1) are not supported | M0 baseline |
 | Window chrome / tray | Custom title bar, system tray, mini window | No system tray; mapped to notification, lock-screen/MediaSession, media keys, foreground service | M2/M7 |
 | Global hotkeys | Global shortcuts | Media-button/lock-screen controls instead; no arbitrary global hotkeys | M2 |
-| Audio playback | Desktop audio backend + equalizer/DSP | Media3/ExoPlayer + Android audio effects; D5 resolved — `playbackSpeed` keeps pitch (`PlaybackParameters(speed, 1.0f)`), see the Speed (D5) row below | M2/M3 |
+| Audio playback | Desktop audio backend + equalizer/DSP | Media3/ExoPlayer + Media3 `AudioProcessor` DSP chain (10-band EQ, loudness levelling, PCM-fed spectrum); D5 resolved — `playbackSpeed` keeps pitch (`PlaybackParameters(speed, 1.0f)`), see the Speed (D5) row below | M2/M3 |
 | Background work | Desktop background threads | Android background limits: foreground service (`mediaPlayback` / `dataSync`) or WorkManager with visible notification | M2/M5 |
 | Plugin CLI | Built-in plugin terminal commands | No plugin terminal CLI; debug-only host entry allowed | M4 / D-CLI |
 | File access | Direct filesystem paths | SAF (`ACTION_OPEN_DOCUMENT_TREE`, persistent URI grants) + MediaStore Downloads on API 29+; API 28 (`minSdk`) falls back to public Downloads/permission or app-private storage | M1/M5 |
@@ -30,7 +30,7 @@ honestly instead of claiming parity.
 | Auto update | Windows Authenticode / macOS codesign + notarization; optional env URL | No env-var update endpoint; only settings URL; APK Signature Scheme / embedded certificate digest replaces Authenticode/codesign; fail-closed until signing pipeline exists | M6 / D7, D8 |
 | Permissions | OS user privileges, no runtime permission dialogs | Runtime permissions only when needed (Android 13+ notifications, foreground service types, install unknown apps, SAF); background prompts without a visible dialog default to deny and audit | M5/M7 / D-ASK |
 | Downloads directory setting | Absolute filesystem path | SAF tree URI or `MediaStore.Downloads/TuneUnseal`; displayed as readable path + “default/custom” status | M5 |
-| Desktop-only features | Tray playback controls, desktop lyrics overlay, external player integration | Not carried over 1:1; Android equivalents (notification/lock-screen lyrics where supported) are evaluated in M3 | M3 |
+| Desktop-only features | Tray playback controls, desktop lyrics overlay, external player integration | No tray/global hotkeys/external-player integration. Desktop lyrics overlay maps to the in-app full-screen immersive lyrics page (`player/lyrics`); no lock-screen lyrics are added (explicitly out of M3 scope; MediaSession stays title/artist/progress) | M2/M3 |
 
 ## M0-specific differences / limitations
 
@@ -279,12 +279,11 @@ is attached to the PRODUCT-153 validation comment.
 | AIFF | `sample.aiff` (PCM s16be) | **UNSUPPORTED_FORMAT** | Media3 1.8.0 reports unsupported container/decoder; app maps to localized "Unsupported format" error card; no crash |
 | ALAC (M4A) | `sample.m4a_alac.m4a` | **PASS** | ExoPlayer MP4/ALAC extractor + decoder available on API 34 |
 
-Decision D4 follow-up: **no FFmpeg/FFmpeg extension was added** (no APK size increase, no LGPL/GPL
-license surface change; `media3` 1.8.0 is Apache-2.0 and already listed in `THIRD_PARTY_NOTICES.md`).
-AIFF is unsupported on the measured emulator; if AIFF support is required, a human decision is needed
-between accepting the limitation (localized error + skip) or adopting a decoder extension with its
-size/license impact. On the emulator, unsupported AIFF was also verified end-to-end in the Library
-list → Player error card.
+Decision D4 (resolved, option A): **accept that Media3 does not decode AIFF** (localized error card,
+no crash, no FFmpeg extension added; no APK size increase, no LGPL/GPL license surface change;
+`media3` 1.8.0 is Apache-2.0 and already listed in `THIRD_PARTY_NOTICES.md`). On the emulator,
+unsupported AIFF was also verified end-to-end in the Library list → Player error card. M3 did not
+change this decision or add FFmpeg.
 
 ### System integration and Android-specific behavior
 
@@ -325,3 +324,55 @@ list → Player error card.
 - No screen recording was captured; evidence consists of screenshots, UI hierarchy XML dumps, the D4
   matrix report, raw `dumpsys` outputs, AVD/device properties and `logcat -b crash` attached to the
   PRODUCT-153 validation comment.
+
+## M3 lyrics, immersive lyrics page, DSP equalizer and spectrum
+
+Design baseline: `docs/m3-design-spec.md`. Pure logic lives in `core:model`
+(`Lyrics.kt`, `DspLogic.kt`) and `core:playback/dsp` (`Dsp.kt`, `Spectrum.kt`, `SpectrumFeed.kt`);
+the Media3 processor and player wiring live in `app/playback`; the two new pages live in
+`feature:lyrics` and `feature:equalizer`. No new storage/network/`RECORD_AUDIO` permission was added
+and the manifest is unchanged from M2.
+
+| Area | Desktop v0.6.1 | Android M3 | Notes |
+| --- | --- | --- | --- |
+| LRC parsing and timeline | LRC time tags (`[mm:ss]`, fractional seconds), multi-tag expansion, metadata ignored, sorted lines, active-line lookup | `Lyrics.parse` / `parseLrc` with the same expansions, 1–3 fractional digits padded to ms, CRLF/UTF-8 BOM tolerated, invalid or seconds > 59 tags skipped, stable ascending sort, empty text filtered; `Lyrics.activeLineAt` binary search; `[offset:]` is not applied to line times (user offset is separate) | `LyricsTest` (10 cases) |
+| Lyric offset | Per-track offset ±10 s, 0.5 s step, `lyric_offsets.json` clamped, zero entries dropped | `LyricOffsets` + `Lyrics.activeLineAtWithOffset` / `lyricSeekTarget` (`timestamp + offset`), `adjustLyricOffset` ±10 s clamp; persisted through `PlaybackStorage` on the serial IO executor; zero removes the entry | Same file/schema as M1-A; emulator verified write of `{"t-mp3": 1000}` then `{}` after reset |
+| Immersive lyrics page | Desktop lyrics overlay/window: current line highlighted, auto-follow, click-to-seek | Full-screen route `player/lyrics`: top bar (back, title, artist), active line 30sp bold, adjacent line 68% opacity, other lines 50% `onSurfaceVariant`, auto-centering scroll, tap line seeks to `timestamp + offset`, offset bar (−/+ 0.5 s, reset, source note), bottom progress + prev/play-pause/next, loading/empty/error-retry/no-track states, content max width 840dp | Entry: Player page "Lyrics" button. No lock-screen lyrics added by design |
+| Equalizer and presets | 10 bands 31 Hz–16 kHz, ±12 dB, Q = 1.41, 7 built-in presets, custom detection | Same band frequencies, range, Q and presets (`flat`, `pop`, `rock`, `jazz`, `classical`, `bass_boost`, `vocal`) in `DspLogic`; `withEqBandGain` clamps, snaps via UI to 0.5 dB, and returns to a matching built-in preset or marks `custom` | Equalizer page also offers exact numeric entry (−12..+12 validation) and reset; verified on emulator preset selection, slider drag, invalid/valid dialog input, custom marker, reset and persistence |
+| Loudness levelling | Threshold −12 dB, ratio 4:1, 5 ms attack, 100 ms release, −1 dBFS limit (0.89125094) | Same constants in `DspProcessor`; shared peak envelope, active only when loudness is enabled | `DspTest` / `DspAudioProcessorTest`; toggle persisted in `settings.json` `loudness_enabled` |
+| DSP pipeline | Desktop audio backend DSP chain | Media3 `DspAudioProcessor` in `DefaultAudioSink` chain before `Sonic` (built with `DspRenderersFactory` overriding `buildAudioSink`); accepts PCM16/PCM_FLOAT, rejects other encodings so Media3 converts them; default settings (`eqEnabled` with all 0 dB gains, loudness off) **bit-exact bypass**; settings apply on the next buffer; filters reset on flush; `enableFloatOutput` stays `false` because Media3 1.8.0 skips the processor chain on the float output path | `DspAudioProcessorTest` verifies bit-exact bypass, EQ/loudness PCM changes, live settings switch, flush reset, float PCM, unsupported encoding, empty input |
+| Spectrum | 2048-point FFT, Hann window, 32 log bands 30 Hz–16 kHz, −60 dB floor, 16 384-sample ring | Same constants and self-written radix-2 FFT; ring buffer fed with mono-mixed PCM frames inside the processor (also during bypass); `PlaybackController` polls ~33 ms while playing and publishes 32-band `FloatArray`; pause/stop clears ring and publishes zeros; Player page draws 32 rounded bars in a Canvas | No `android.media.audiofx.Visualizer`, hence no `RECORD_AUDIO`; emulator pixel check: green bar pixels present while playing, 0 while paused |
+| Persistence and compatibility | `settings.json` DSP fields and `lyric_offsets.json` | Reuses M1-A schemas (`eq_enabled`, `eq_preset`, `eq_gains_db`, `loudness_enabled`; lyric offsets map); `PlaybackBackend.setDsp` and `PlaybackStorageBackend.loadLyricOffsets/saveLyricOffsets` have default no-op/empty implementations so older test stubs remain source-compatible | Emulator verified `settings.json` changes for preset, custom gain, slider, loudness, eq enable, reset |
+| Permissions and formats | Desktop native formats | Manifest unchanged (no storage/network/`RECORD_AUDIO`); AIFF remains per D4 option A (localized error card, no FFmpeg) | `aapt2 dump permissions` on debug APK matches M2 |
+
+### Desktop test scenario parity (M3)
+
+The desktop v0.6.1 repository is not checked out in this environment, so exact desktop test function
+identifiers were not re-read; the table maps the documented desktop modules/behaviors to the Android
+test classes instead (behavior-level correspondence, not a claim of 1:1 test-name parity).
+
+| Desktop v0.6.1 module / behavior | Android coverage | Notes |
+| --- | --- | --- |
+| `lyrics.rs`: LRC parse, active line, offset clamp/format, emphasis, seek/scroll targets | `LyricsTest` (10) | Multi-tag, fractional padding, CRLF/BOM, metadata ignore, invalid seconds, offset lookup, ±10 s clamp |
+| `dsp.rs`: preset table, gain transforms, custom detection, reset, labels | `DspLogicTest` (7) | 7 presets, 10 bands, `withEq*`, `custom`, formatting |
+| `dsp.rs`: biquad EQ, loudness compressor/limiter, bypass, live settings reset | `DspTest` (14) | Peaking/notch response, bit-exact bypass, sine-wave EQ/loudness effect, state reset, hot update |
+| `spectrum.rs`: FFT peak, band edges/mapping, silence, dB floor, ring buffer, pause clear | `SpectrumTest` (12), `SpectrumFeedTest` (5) | Radix-2 FFT, 32 bands 30–16k, Hann window, ring 16 384, snapshot/clear |
+| Player DSP integration (`AudioProcessor`) | `DspAudioProcessorTest` (8) | Bit-exact bypass + spectrum, EQ/loudness PCM effect, live update, flush reset, float PCM, unsupported encoding, empty input |
+| `store.rs::lyric_offsets_roundtrip_clamp_and_ignore_illegal_entries` (covered in M1-A) + async storage | `StoreTest.lyric_offsets_roundtrip_clamp_and_ignore_illegal_entries`, `PlaybackStorageTest` (9 incl. lyric offset IO scheduling/order) | M3 reuses the M1-A store path through `PlaybackStorage` |
+| Android extra tests | `StringResourceParityTest` (2) after adding M3 strings | Totals: 406 JVM tests (core:model 54, core:store 68, core:library 86, core:designsystem 21, core:playback 96, core:plugin-host 12, app 69) |
+
+### M3 known limitations / validation notes
+
+- No lock-screen lyrics are provided (explicitly excluded by scope); MediaSession continues to expose
+  title/artist/progress only.
+- The spectrum is derived from decoded/PCM audio passing through TuneUnseal's own playback pipeline
+  (both bypass and active paths), not from system audio output, so it cannot visualize other apps.
+- Emulator validation used synthetic 440 Hz/880 Hz sine tracks in app-private storage. Because those
+  fixtures use raw file paths rather than SAF `content://` URIs, `AndroidSafDocumentIo` could not
+  enumerate a same-name `.lrc` sidecar for them; embedded-lyrics loading, track-switch refresh,
+  offset persistence and empty state were verified on the emulator, while sidecar lookup/priority is
+  covered by the M1 library JVM tests on the SAF path. A frequency-sweep fixture was not used, so the
+  playing spectrum appears as a stable bar and only the playing-vs-paused pixel check is asserted.
+- The agent cannot view rendered images directly; visual claims are cross-checked with
+  `uiautomator` XML dumps, persisted JSON files and pixel analysis of screenshots. Screenshots and UI
+  hierarchy dumps are attached to the PRODUCT-175 validation record; no screen recording was captured.

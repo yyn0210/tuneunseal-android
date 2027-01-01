@@ -67,6 +67,7 @@ fun SettingsScreen(
     onSetSpeed: (Double) -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onClearCache: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showModeSheet by remember { mutableStateOf(false) }
@@ -163,6 +164,23 @@ fun SettingsScreen(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                SettingsSection(title = stringResource(R.string.settings_section_sound)) {
+                    SettingsRow(
+                        title = stringResource(R.string.settings_equalizer_title),
+                        supporting = stringResource(R.string.settings_equalizer_desc),
+                        onClick = onOpenEqualizer,
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                     )
