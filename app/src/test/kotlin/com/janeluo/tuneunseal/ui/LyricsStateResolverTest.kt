@@ -86,4 +86,41 @@ class LyricsStateResolverTest {
         )
         assertEquals(LyricsUiState.Error("t1"), state)
     }
+
+    @Test
+    fun errorAfterReadFailure_recoversToReadyAfterReloadOfSameTrack() = runBlocking {
+        var failRead = true
+        val stateAfterEdit = loadLyricsUiState(
+            trackId = "t1",
+            inspect = {
+                if (failRead) {
+                    throw IllegalStateException("transient read failure")
+                }
+                inspection("[00:01.00]fresh after tag save", LyricsSource.EMBEDDED)
+            },
+            parse = Lyrics::parse,
+            mapSource = mapSource,
+        )
+        assertEquals(LyricsUiState.Error("t1"), stateAfterEdit)
+
+        // Tag save forces loadLyrics(currentId) unconditionally after refresh,
+        // so the same track id transitions Error -> Ready once reading succeeds.
+        failRead = false
+        val recovered = loadLyricsUiState(
+            trackId = "t1",
+            inspect = {
+                if (failRead) {
+                    throw IllegalStateException("transient read failure")
+                }
+                inspection("[00:01.00]fresh after tag save", LyricsSource.EMBEDDED)
+            },
+            parse = Lyrics::parse,
+            mapSource = mapSource,
+        )
+        assertTrue(recovered is LyricsUiState.Ready)
+        recovered as LyricsUiState.Ready
+        assertEquals("t1", recovered.trackId)
+        assertEquals(LyricsSourceUi.EMBEDDED, recovered.source)
+        assertEquals(1, recovered.lyrics.lines.size)
+    }
 }

@@ -111,8 +111,8 @@ integration/downloads (M5), auto-update v2 and release engineering (M6), and leg
   [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
   [`docs/m2-design-spec.md`](docs/m2-design-spec.md); M3 design/behavior spec:
   [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
-- **Tests and checks**: 417 JVM unit tests across all modules (core:model 55, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 12, app 74); debug APK,
+- **Tests and checks**: 418 JVM unit tests across all modules (core:model 55, core:store 68,
+  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 12, app 75); debug APK,
   Android Lint (0 errors; all modules 42 warnings: :app 10, core:designsystem 31, feature:settings 1),
   CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (229 files, 215 text, 1
   allowlisted binary, 13 synthetic wasm fixtures, 0 denylist rules) and scanner regression tests
@@ -184,7 +184,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 417 total)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 418 total)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 42 warnings = :app 10, core:designsystem 31, feature:settings 1)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
