@@ -917,7 +917,61 @@ class PlaybackEngineTest {
         now += 900L
         engine.tick()
         assertEquals(3, writer.requests.size)
+        // The retry write is now in flight. No retry delay is exposed while the
+        // write is pending, so a paused retry loop must exit and wait for the
+        // result callback instead of re-ticking at a stale elapsed deadline.
+        assertFalse(engine.hasPendingSessionRetry())
+        assertNull(engine.sessionRetryDelayMs())
         writer.requests[2].second(true)
+        assertFalse(engine.hasPendingSessionRetry())
+        assertNull(engine.sessionRetryDelayMs())
+    }
+
+    @Test
+    fun failed_retry_write_while_paused_arms_new_backoff_from_result_callback() {
+        val fake = FakePlaybackBackend(30_000L)
+        val writer = ManualSessionWriter()
+        val engine = PlaybackEngine(
+            backend = fake,
+            mode = PlayMode.SEQUENTIAL,
+            seed = 42L,
+            clockMs = { now },
+            wallClockMs = { now },
+            sessionWriter = writer,
+        )
+        engine.playQueue(items(1, 30_000L), 0)
+        engine.tick()
+        writer.requests[0].second(true)
+        engine.pause()
+        engine.tick()
+        assertEquals(2, writer.requests.size)
+        writer.requests[1].second(false)
+
+        // Retry attempt starts after the 1 s backoff.
+        now += 1_000L
+        engine.tick()
+        assertEquals(3, writer.requests.size)
+        assertNull(engine.sessionRetryDelayMs())
+        assertFalse(engine.hasPendingSessionRetry())
+
+        // The in-flight retry fails: a fresh 1 s backoff is armed by the
+        // callback (the controller re-arms its paused retry job from there).
+        writer.requests[2].second(false)
+        assertTrue(engine.hasPendingSessionRetry())
+        assertEquals(1_000L, engine.sessionRetryDelayMs())
+
+        // Throttled until the new deadline.
+        now += 400L
+        engine.tick()
+        assertEquals(3, writer.requests.size)
+        assertEquals(600L, engine.sessionRetryDelayMs())
+
+        // Next attempt succeeds and clears the pending retry.
+        now += 600L
+        engine.tick()
+        assertEquals(4, writer.requests.size)
+        assertNull(engine.sessionRetryDelayMs())
+        writer.requests[3].second(true)
         assertFalse(engine.hasPendingSessionRetry())
         assertNull(engine.sessionRetryDelayMs())
     }

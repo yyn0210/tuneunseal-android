@@ -75,11 +75,11 @@ legal/final acceptance (M7) are not implemented yet.
   error card and no FFmpeg extension added (human decision pending). Full matrix and other Android
   differences: [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
   [`docs/m2-design-spec.md`](docs/m2-design-spec.md)
-- **Tests and checks**: 344 JVM unit tests across all modules (core:model 37, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 64, core:plugin-host 12, app 56); debug APK,
+- **Tests and checks**: 349 JVM unit tests across all modules (core:model 37, core:store 68,
+  core:library 86, core:designsystem 21, core:playback 65, core:plugin-host 12, app 60); debug APK,
   Android Lint (0 errors; all modules 49 warnings: :app 17 = 7 dependency/plugin-version notices + 10
   code/manifest warnings, core:designsystem 31, feature:settings 1; version notices vary with the build
-  environment), CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (209 files) and
+  environment), CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (211 files) and
   scanner regression tests pass locally. Emulator verification for M2 (D1 navigation, tag metadata refresh,
   notification/lock-screen, media keys, D4 matrix) uses an isolated dedicated test AVD; evidence is
   attached to the internal validation record, not committed here
@@ -139,7 +139,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 344 total)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 349 total)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 49 warnings = :app 17, core:designsystem 31, feature:settings 1)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host

@@ -671,6 +671,13 @@ class PlaybackEngine(
         )
         val seq = sessionMutationSeq
         sessionWriteInFlight = true
+        // The retry deadline only describes the wait between attempts. Once a
+        // write is in flight its completion callback settles the retry: success
+        // clears it and failure schedules a new 1 s backoff. Clearing it here
+        // keeps sessionRetryDelayMs() null while the write is pending so a
+        // paused retry job exits and waits for the callback instead of
+        // re-ticking at a stale, already-elapsed deadline.
+        nextSessionRetryAtMs = 0L
         var completed = false
         val completion: (Boolean) -> Unit = { ok ->
             if (!completed) {
@@ -686,14 +693,23 @@ class PlaybackEngine(
     }
 
     /**
-     * True while a failed session write is waiting for its retry backoff.
-     * Used by the controller to schedule a one-shot retry while paused, when
-     * the tick loop is otherwise not running.
+     * True while a failed session write is waiting for its retry backoff and
+     * no retry write is currently in flight. Used by the controller to schedule
+     * a retry tick while paused, when the tick loop is otherwise not running.
+     * An in-flight retry write is settled by its result callback, which either
+     * clears the pending retry (success) or arms a new backoff (failure).
      */
-    fun hasPendingSessionRetry(): Boolean = nextSessionRetryAtMs != 0L
+    fun hasPendingSessionRetry(): Boolean = nextSessionRetryAtMs != 0L && !sessionWriteInFlight
 
-    /** Milliseconds until the pending session retry is due, or null when none is pending. */
+    /**
+     * Milliseconds until the pending session retry is due, or null when no
+     * retry is waiting: nothing is pending, or a session write (including a
+     * retry attempt) is already in flight and its result callback will re-arm
+     * or clear the retry. Callers must not schedule another retry tick while
+     * this returns null.
+     */
     fun sessionRetryDelayMs(): Long? {
+        if (sessionWriteInFlight) return null
         val retryAt = nextSessionRetryAtMs
         if (retryAt == 0L) return null
         return (retryAt - clockMs()).coerceAtLeast(0L)

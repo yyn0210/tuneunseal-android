@@ -343,37 +343,35 @@ class PlaybackController private constructor(
 
     /**
      * Paused session writes fail without the tick loop running (it only runs
-     * while playing or counting down a sleep timer), so schedule a tick at the
-     * engine's retry deadline. After each tick the pending retry is checked
-     * again and the job re-arms, so a tick that fires early (or a synchronous
-     * failure callback delivered while this job is still active) cannot leave
-     * a dirty session without a scheduled retry. Success clears the pending
-     * retry in the engine and the job ends; asynchronous failure callbacks
-     * also call back into [schedulePausedSessionRetry].
+     * while playing or counting down a sleep timer), so schedule a retry job
+     * at the engine's retry deadline. The job always suspends before ticking
+     * and stops as soon as the engine reports no positive remaining delay:
+     * while a retry write is in flight [PlaybackEngine.sessionRetryDelayMs]
+     * returns null, so the job exits and the write-result callback re-arms it
+     * on failure (or clears the retry on success). A synchronous failure
+     * callback delivered during the tick leaves a fresh positive deadline that
+     * the loop re-arms directly. This guarantees the loop never re-enters
+     * `tick()` without suspension and the main looper can deliver
+     * `postToMain` write results.
      */
     private fun schedulePausedSessionRetry() {
-        val snap = engine.snapshot()
+        val retryEngine = engine
+        val snap = retryEngine.snapshot()
         val delayMs = pausedSessionRetryDelayMs(
             isPlaying = snap.isPlaying,
             sleepRemainingMs = snap.sleepRemainingMs,
-            retryDelayMs = engine.sessionRetryDelayMs(),
+            retryDelayMs = retryEngine.sessionRetryDelayMs(),
         ) ?: return
         if (sessionRetryJob?.isActive == true) return
         sessionRetryJob = scope.launch {
-            var nextDelay = delayMs
-            while (isActive) {
-                if (nextDelay > 0L) delay(nextDelay)
-                engine.tick()
-                syncFocusWithState()
-                publishSnapshot()
-                val after = engine.snapshot()
-                val rearm = pausedSessionRetryDelayMs(
-                    isPlaying = after.isPlaying,
-                    sleepRemainingMs = after.sleepRemainingMs,
-                    retryDelayMs = engine.sessionRetryDelayMs(),
-                ) ?: break
-                nextDelay = rearm
-            }
+            runPausedSessionRetryLoop(
+                initialDelayMs = delayMs,
+                engine = retryEngine,
+                onAfterTick = {
+                    syncFocusWithState()
+                    publishSnapshot()
+                },
+            )
         }
     }
 
