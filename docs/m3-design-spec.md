@@ -27,7 +27,9 @@
 
 - `DspSettings`（M1 已有持久化模型）：`eqEnabled`、`eqPreset`、`eqGainsDb`（10 项）、`loudnessEnabled`；
   默认 `eqEnabled = true`、`eqPreset = "flat"`、10 段全 0 dB、`loudnessEnabled = false`。
-  该默认值下管线**位级直通**（逐字节复制输入 PCM）。
+  该默认值下管线**位级直通**（逐字节复制输入 PCM）。`DspSettings.sanitized()` 归一化 10 段增益后
+  **按实际增益重算 `eqPreset`**：与某内置预设一致则取该预设 id，否则为 `custom`（外部编辑
+  `settings.json` 不会出现「显示 Rock 但增益不符」）。
 - `DspLogic.kt` 提供不可变变换：`withEqEnabled`、`withEqPreset`、`withEqBandGain`（clamp 到
   `[-12, +12]` dB，若结果与某内置预设完全一致则自动回到该预设，否则标记为 `custom`）、
   `withLoudnessEnabled`、`resetToDefaults`、`isCustomPreset`。
@@ -35,26 +37,43 @@
   `vocal`；频点（Hz）：31 / 62 / 125 / 250 / 500 / 1k / 2k / 4k / 8k / 16k。
 - `DspProcessor(sampleRate, settings)`（纯 Kotlin/JVM，可单测）：
   - 10 个峰值均衡双二阶滤波器（RBJ peaking EQ），`EQ_Q = 1.41`；每段独立 Direct Form II Transposed
-    状态，逐样本处理，增益为 0 dB 时跳过该段以省 CPU。
+    状态，逐样本处理；**10 段全部执行 DF2T**（0 dB 段的系数为 identity，并非跳过该段）。
   - 响度均衡：阈值 `-12 dB`（线性 `0.25118864315095757`）、压缩比 `4.0`、起始 `5.0 ms`、
     释放 `100.0 ms`、峰值上限 `-1 dBFS`（线性 `0.89125094`）；仅在 `loudnessEnabled` 时启用。
-  - `setSettings` 即时生效（逐缓冲读取设置，不重建播放器；仅当有效 EQ/响度配置变化时重建系数并清空瞬态状态）；`reset`/`setSampleRate` 清空滤波器状态；支持任意通道数（交错帧逐通道处理，EQ 状态逐通道独立，响度检测使用共享的链路峰值包络）。
+  - 平滑与防爆音（`PARAMETER_RAMP_MS = 10.0`）：预设切换、实时增益拖动、EQ 总开关通过旧/新系数
+    在约 10 ms 内线性插值并**保留 DF2T 状态**（不再每次增益变化清零状态）；响度开关通过
+    10 ms wet/dry 交叉淡化且响度包络在渐变期间持续；只有渐变全部完成且 EQ/响度均关闭时才进入
+    位级直通并清理残留状态；非有限输入按 0 处理。
+  - `setSettings` 即时生效（逐缓冲读取设置，不重建播放器；有效 EQ/响度配置变化时启动短渐变而
+    不清空滤波器/压缩器状态）；`setSanitizedSettings` 供已 sanitize 的设置避免音频线程重复分配；
+    `reset`/`setSampleRate` 清空瞬态状态并直接落到目标系数；支持任意通道数（交错帧逐通道处理，
+    EQ 状态逐通道独立，响度检测使用共享的链路峰值包络）。
   - `processMono` / `processInterleaved` 便于 JVM 单测。
 - `Spectrum.kt`：自研 radix-2 FFT，`FFT_SIZE = 2048`，Hann 窗；`SPECTRUM_BANDS = 32` 个对数频段，
   范围 `30 Hz – 16 kHz`；幅度归一化到 `0..1`，`DB_FLOOR = -60 dB`；不使用 Android `Visualizer`，
-  因此**不申请 `RECORD_AUDIO`**。
-- `SpectrumFeed.kt`：环形缓冲区 `RING_CAPACITY = 16384` 样本（`pushFrame` 将交错帧算术平均为单声道写入），
-  `snapshot(playing)` 在播放时计算最新 2048 点 FFT 并返回 32 段能量，暂停时返回全 0；`clear`
-  清空环形缓冲与频谱；只在数值变化时通知 UI 层。
+  因此**不申请 `RECORD_AUDIO`**。`SpectrumAnalyzer` 复用 `re`/`im`/`magnitudes`/Hann 窗工作缓冲，
+  按采样率缓存 32 段 bin 范围，snapshot 期间不再分配大数组。已知行为：bin 粒度映射下，44.1 kHz
+  时第 0、2、4 频段、48 kHz 时第 0、1、3 频段没有落入区间的 FFT bin（bin 宽 21.5/23.4 Hz），
+  `bandBinRange` 对这些频段返回 `null`，电平恒为 0（44.1 kHz 与 48 kHz 均只有 29 段有 bin）；
+  桌面 `spectrum.rs` 是否采用最近 bin 映射无法核对，已在 `docs/parity-differences.md` 如实记录
+  为待核对差异。
+- `SpectrumFeed.kt`：环形缓冲区 `RING_CAPACITY = 16384` 样本；音频线程按 PCM 缓冲/固定块
+  （`SPECTRUM_CHUNK_FRAMES = 2048`）预先混成单声道 `pushMonoBatch`，**每个块只加一次短锁**，
+  锁内仅追加环形缓冲；`snapshot(playing)` 只在锁内把最新 2048 点拷贝到复用 scratch，FFT 在锁外
+  用复用的 `SpectrumAnalyzer` 计算（自带 compute 锁）并返回 32 段能量，暂停时返回全 0；
+  `clear` 清空环形缓冲与频谱；只在 UI 订阅且可见时按 ~30 fps 调用。
 
 ## 2. 音频处理管线（Media3 `AudioProcessor`）
 
 ```
 ExoPlayer decoders
   → DefaultAudioSink audioProcessorChain
-      [ trimming, channelMapping, toInt16, DspAudioProcessor, Sonic, SilenceSkipping ]
+      [ trimming, channelMapping, toInt16, DspAudioProcessor, SilenceSkipping, Sonic ]
   → AudioTrack
 ```
+
+（以上顺序按 Media3 1.8.0 `DefaultAudioProcessorChain` 实际构造顺序核对：`DspAudioProcessor` 之后
+依次为 `SilenceSkippingAudioProcessor`、`SonicAudioProcessor`。）
 
 - `DspRenderersFactory : DefaultRenderersFactory` 覆写 `buildAudioSink`，通过
   `DefaultAudioSink.Builder.setAudioProcessors(arrayOf(DspAudioProcessor))` 注入；
@@ -64,13 +83,16 @@ ExoPlayer decoders
 - `DspAudioProcessor : BaseAudioProcessor`：
   - 接受 `ENCODING_PCM_16BIT` 与 `ENCODING_PCM_FLOAT`，输出与输入相同编码/采样率/通道数；
     其他编码（如 24-bit packed）抛 `UnhandledAudioFormatException`，由 Media3 优先转换为 16-bit。
-  - 旁路条件：`eqEffective` 为 false（`eqEnabled == false` 或 10 段增益全为 0 dB）且 `loudnessEnabled == false`。
-    旁路路径将输入字节**原样逐字节复制**到输出（整块复制，不做任何数值转换），
-    同时仍将 PCM 帧送入 `SpectrumFeed` 采样，因此频谱在默认设置下也可用。
-  - 生效路径：逐帧解码为 float（int16 除以 32768，float 直接取），经 `DspProcessor.processFrame`
-    处理（EQ + 响度 + 峰值限制），int16 输出时 clamp 到 `[-32768, 32767]` 并四舍五入。
-  - `setDspSettings(settings)` 为 `@Volatile` 写入，主线程调用、音频线程在下一个缓冲区读取，
-    实现拖动滑块时的实时生效。
+  - 旁路条件：`eqEffective` 为 false（`eqEnabled == false` 或 10 段增益全为 0 dB）且 `loudnessEnabled == false`，
+    且所有 10 ms 渐变已完成。旁路路径将输入字节**原样逐字节复制**到输出（整块复制，不做任何数值转换），
+    同时仍按块将 PCM 混成单声道送入 `SpectrumFeed` 采样，因此频谱在默认设置下也可用。
+  - 生效路径：逐帧解码为 float（**对称缩放** `int16 / 32768f`，float 直接取），经
+    `DspProcessor.processFrame` 处理（EQ + 响度 + 峰值限制），int16 输出按 `* 32768f` 四舍五入后
+    clamp 到 int16 全范围 `[-32768, 32767]`（-32768/32767 可无损往返）。
+  - `setDspSettings(settings)` 为 `@Volatile` 写入，**在调用方（主线程）完成 `sanitized()`**，音频线程
+    在下一个缓冲区读取已 sanitize 的设置并直接比较应用，避免音频线程重复分配。
+  - 频谱采样按 `SPECTRUM_CHUNK_FRAMES = 2048` 的固定单声道 scratch 预混，整块提交给
+    `SpectrumFeed.pushMonoBatch`，不在逐帧循环加锁。
   - `onConfigure` 初始化 `DspProcessor` 与 `SpectrumFeed`；`onFlush` 重置滤波器状态并清空频谱；
     `onReset` 释放引用。
 - `Media3Backend` 持有单个 `DspAudioProcessor` 与 `SpectrumFeed`，实现 `setDsp(settings)`、
@@ -84,8 +106,11 @@ ExoPlayer decoders
     （`applyDsp`）在串行 IO 线程异步持久化。
   - `setLyricOffset(trackId, offsetMs)`：clamp 到 ±10 s，0 删除条目，更新 flow 并经
     `PlaybackStorage.saveLyricOffsets` 写入 `lyric_offsets.json`（IO 线程，保留写入顺序）。
-  - 频谱循环：播放中每 ~33 ms 读取 `backend.spectrumSnapshot()` 发布新 `FloatArray`；暂停/停止
-    时取消循环、发布全 0 并清空 ring buffer；服务销毁时取消任务。
+  - 频谱循环：由播放页生命周期驱动（`setSpectrumConsumerActive`），仅在**播放页可见/已恢复且正在
+    播放**时每 ~33 ms 在后台 `Dispatchers.Default` 计算 `backend.spectrumSnapshot()` 并发布新
+    `FloatArray`；暂停/停止或离开/后台时取消循环、发布全 0 并清空 ring buffer；服务销毁时取消任务、
+    清空 ring buffer 并发布全 0。`spectrum` 的收集从应用根下移到 `PlayerScreen`，避免其它页面随
+    30 fps 频谱帧重组。
 
 ## 3. 状态与数据流（`AppViewModel`）
 
@@ -93,9 +118,15 @@ ExoPlayer decoders
   `spectrum: StateFlow<FloatArray>`。
 - 当前曲目切换（`PlaybackSnapshot.current?.id` 变化）时自动加载歌词：
   1. `gateway.inspectTrack(trackId)` 读取数据层歌词（同名 `.lrc` 优先于内嵌歌词）；
-  2. 空白或无时间标签 → `LyricsUiState.NoLyrics`；解析成功 → `LyricsUiState.Ready(trackId, lyrics, source)`；
-  3. 异常 → `LyricsUiState.Error(trackId)`，UI 显示重试按钮；无当前曲目 → `LyricsUiState.NoTrack`；
-  4. 库刷新完成后若当前曲目仍处于加载/错误态会重新尝试，避免启动竞态。
+  2. 曲目不存在或歌词为空/无时间标签 → `LyricsUiState.NoLyrics`；解析成功 →
+     `LyricsUiState.Ready(trackId, lyrics, source)`；
+  3. 真实读取失败（`inspectTrack` 抛出非取消异常，`AndroidLibraryGateway` 不再把异常吞成 `null`）→
+     `LyricsUiState.Error(trackId)`，UI 显示重试按钮；无当前曲目 → `LyricsUiState.NoTrack`；
+  4. 标签保存成功后的链路 `saveTags → TagSaveCoordinator.save → editTags → updatePlaybackMetadata →
+     refreshLibrary → reloadLyrics(trackId)` 会对当前播放曲目**强制重新加载歌词**（覆盖
+     Ready→Ready、Ready→NoLyrics、NoLyrics→Ready、Error→Ready）；加载结果仅在曲目仍是当前曲目时写回；
+  5. 上述映射由纯逻辑 `LyricsStateResolver.kt` 的 `resolveLyricsUiState` / `loadLyricsUiState` 封装，
+     可 JVM 单测。
 - DSP 动作：`setEqEnabled`、`selectEqPreset`、`setEqBandGain`、`setLoudnessEnabled`、`resetDsp`
   （均基于 `controller.dsp.value` 当前值变换，避免连续拖动读旧值）。
 - 歌词偏移动作：`setLyricOffset(trackId, ms)`、`adjustLyricOffset(trackId, deltaMs)`。
@@ -105,9 +136,12 @@ ExoPlayer decoders
 ### 4.1 播放页（`feature:player/PlayerScreen.kt`）
 
 - 控制区新增两个入口按钮：**歌词**（`Icons.Rounded.Lyrics`）→ `player/lyrics`；**均衡音效**
-  （`Icons.Rounded.Equalizer`）→ `equalizer`；48dp 最小触控高度。
+  （`Icons.Rounded.Equalizer`）→ `equalizer`；48dp 最小触控高度，并显式设置本地化
+  `semantics { contentDescription = … }`（与同排既有按钮一致）。
 - 新增频谱卡片：32 根圆角竖条，底部对齐，按 `sqrt(能量)` 映射高度，空数据时仅显示轨道底色；
-  带本地化 `contentDescription`（「音频频谱」）。
+  带本地化 `contentDescription`（「音频频谱」）。频谱 `StateFlow` 仅在 `PlayerScreen` 内通过
+  `collectAsStateWithLifecycle` 收集，并由页面生命周期（`LifecycleEventObserver`）上报可见性以
+  启停频谱轮询。
 - 宽屏（≥600dp）两栏与窄屏单栏布局均包含频谱与按钮。
 
 ### 4.2 沉浸歌词页（`feature:lyrics/ImmersiveLyricsScreen.kt`，路由 `player/lyrics`）
@@ -117,7 +151,8 @@ ExoPlayer decoders
   - 当前行使用 `TuneUnsealLyricTypography.lyricActive`（30sp Bold）与主文字色，相邻行（距离 = 1）
     68% 透明度，其余行 `onSurfaceVariant` 50% 透明度；居中对齐、宽屏内容最大宽度 840dp。
   - 自动滚动：当前行索引变化时 `animateScrollToItem` 居中（顶部预留约 34% 视口高度）。
-  - 点击任意歌词行 seek 到 `lyricSeekTarget(line.timestampMs, offsetMs)`。
+  - 点击任意歌词行 seek 到 `lyricSeekTarget(line.timestampMs, offsetMs)`；当前行与非当前行
+    垂直 padding 均为 12dp，行触控高度 ≥48dp。
 - 偏移控制条：`−` / 当前值（带符号一位小数 + `s`） / `+`，步进 ±0.5 s，边界禁用；「重置」在
   非 0 时可用；一行说明显示来源（「内嵌歌词」/「同名 .lrc」）与范围 `-10.0 ~ +10.0 s`。
   偏移按曲目 ID 持久化，切换曲目自动读取对应值。
@@ -145,9 +180,13 @@ ExoPlayer decoders
   - 每段上方为当前增益数值按钮（`+3.0 dB` / `0.0 dB`，等宽数字样式），点击打开数值输入对话框
     （校验 `-12.0..12.0`，非法输入禁用「应用」并显示错误提示），用于精确输入；
   - 下方为频点标签（31、62、125、250、500、1k、2k、4k、8k、16k Hz）；
-  - 滑块 `contentDescription` 为「<频点> Hz 增益」，`stateDescription` 为当前 dB 值；数值按钮
-    `contentDescription` 为「编辑 <频点> Hz 增益，当前 <值> dB」；
-  - 触控区宽度 52dp，滑块轨道高 150dp，数值按钮最小高度 48dp；
+  - 每段竖直滑块为自绘 Compose `Canvas` 控件（直接按实际 52dp × 164dp 测量，不再依赖旋转
+    Material `Slider` 的父级约束）：触控区宽 52dp、高 164dp，上下各 12dp 留白，轨道长 140dp，
+    滑块手柄半径 9dp 不被裁剪；`pointerInput` 按 y 坐标映射到 `-12..+12 dB` 并吸附 0.5 dB 网格；
+  - 滑块语义：`contentDescription` 为「<频点> Hz 增益」，`stateDescription` 为当前 dB 值，
+    并提供 `progressBarRangeInfo`（range `-12..+12`，`steps = 47`）、`setProgress` 动作与
+    `focusable()`，支持 TalkBack/无障碍动作调节；数值按钮 `contentDescription` 为
+    「编辑 <频点> Hz 增益，当前 <值> dB」；数值按钮最小高度 48dp；
   - 拖动时通过 `quantizeEqGain` 吸附到 0.5 dB 网格并立即回写 `PlaybackController`。
 - 主题与响应式：使用 `MaterialTheme` 颜色（深浅色主题自动适配），内容最大宽度 840dp 并垂直滚动；
   底部预留导航栏 inset。
@@ -155,8 +194,9 @@ ExoPlayer decoders
 ### 4.4 入口完整性
 
 所有新增入口均有实际功能：播放页「歌词」打开沉浸歌词页、播放页「均衡音效」与设置页「均衡与音效」
-打开均衡音效页；页面内所有按钮（偏移 `±`/重置、歌词行 seek、底部传输控制、预设、开关、重置、
-数值对话框应用/取消）均绑定真实动作；无占位按钮或「敬请期待」项。
+打开均衡音效页（设置页该行显式设置 `contentDescription`）；页面内所有按钮（偏移 `±`/重置、
+歌词行 seek、底部传输控制、预设、开关、重置、数值对话框应用/取消）均绑定真实动作；无占位按钮或
+「敬请期待」项。
 
 ## 5. 持久化与兼容性
 
@@ -172,8 +212,10 @@ ExoPlayer decoders
 
 ## 6. 可访问性与国际化
 
-- 所有图标按钮 48dp 触控目标，并提供本地化 `contentDescription`（返回、偏移减小/增大/重置、
-  当前偏移值、编辑频点增益、滑块、播放控制、频谱）；滑块提供 `stateDescription`。
+- 所有图标按钮与入口 48dp 触控目标，并提供本地化 `contentDescription`（返回、播放页歌词/均衡
+  入口、设置页均衡入口、偏移减小/增大/重置、当前偏移值、编辑频点增益、滑块、播放控制、频谱）；
+  偏移 `contentDescription` 使用 `formatLyricOffsetSeconds` 已带 `s` 后缀的文案，不重复单位；
+  歌词行触控高度 ≥48dp；竖直滑块提供 `stateDescription`、`progressBarRangeInfo` 与 `setProgress`。
 - 均衡器预设、开关、数值输入框均有可见文本标签；对话框输入错误有 `supportingText`。
 - 新增文案全部写入 `core/designsystem/src/main/res/values/strings.xml` 与
   `values-zh-rCN/strings.xml`，`StringResourceParityTest` 校验键集与占位符一致。
@@ -187,26 +229,32 @@ ExoPlayer decoders
 | 沉浸歌词页 | 独立歌词窗口/全屏歌词、当前行高亮、点击跳转 | 全屏路由页面，自动居中、相邻弱化、点击行 seek、底部播放控制；**不新增锁屏歌词** |
 | 均衡器 | 10 段 ±12 dB，`Q = 1.41`，7 预设 | 相同频点/增益/Q/预设；`custom` 自动识别；新增 0.5 dB 吸附与数值输入 |
 | 响度均衡 | -12 dB 阈值、4:1、5 ms 攻击、100 ms 释放、-1 dBFS 限制 | 相同常量与压缩/限制行为 |
-| 频谱 | FFT 2048 点、32 段、30–16 kHz、-60 dB 地板 | 相同参数；改为 DSP 管线 PCM 采样（不依赖平台 `Visualizer`，无需录音权限） |
-| 音频引擎 | 桌面 DSP 管线 | Media3 `AudioProcessor` 链，默认设置位级直通 |
+| 频谱 | FFT 2048 点、32 段、30–16 kHz、-60 dB 地板（`spectrum.rs` 未检出，低频频段映射无法核对） | 相同参数；改为 DSP 管线 PCM 采样（不依赖平台 `Visualizer`，无需录音权限）；bin 粒度映射下 44.1 kHz 第 0/2/4 频段、48 kHz 第 0/1/3 频段无 FFT bin，电平恒为 0（两种采样率均 29 段有 bin），作为待核对差异记录 |
+| 音频引擎 | 桌面 DSP 管线 | Media3 `AudioProcessor` 链，默认设置位级直通；参数切换/拖动采用 10 ms 系数或 wet/dry 渐变并保留滤波器状态 |
 | AIFF（D4） | 桌面支持 | 已决策（D4 选 A）：接受 Media3 不支持 AIFF，显示本地化错误卡、不崩溃，不引入 FFmpeg |
 
 ## 8. 测试与验证
 
-JVM 单元测试（在 M1/M2 的 349 个基础上新增）：
+JVM 单元测试（在 M1/M2 的 349 个基础上新增，当前共 417 个）：
 
-- `core:model`：`LyricsTest`（解析、多时间标签、小数补位、排序、`activeLineAt`、偏移查找、强调级别、
-  seek 目标、滚动目标、偏移调整/clamp/格式化）、`DspLogicTest`（预设表、`withEq*`、custom 判定、
-  reset、标签格式化、summary）。
-- `core:playback`：`DspTest`（双二阶系数、峰值/陷波响应、旁路位级直通、EQ 与响度对正弦波的影响、
-  重置状态、设置热更新）、`SpectrumTest`（FFT 单频峰值位置、频段映射、静音、DB 地板）、
-  `SpectrumFeedTest`（环形缓冲、快照、暂停清零、clear）。
-- `app`：`DspAudioProcessorTest`（旁路位级直通且驱动频谱、EQ/响度改变 PCM、设置热更新、flush 清
-  状态、float PCM 支持、不支持编码抛异常、空输入）、`PlaybackStorageTest` 新增歌词偏移 IO 线程
-  写入与顺序测试。
+- `core:model`：`LyricsTest`（11 个：解析、多时间标签、小数补位、排序、`activeLineAt`、偏移查找、
+  强调级别、seek 目标、`lyricScrollTargetIndex` 滚动目标、偏移调整/clamp/格式化）、
+  `DspLogicTest`（7 个：预设表、`withEq*`、custom 判定、reset、标签格式化）；`ModelTest` 覆盖
+  `DspSettings.sanitized()` 按增益重算 preset（含不一致/未知预设）。
+- `core:playback`：`DspTest`（18 个：RBJ peaking 双二阶系数与 +6/-6 dB 峰值/衰减响应、旁路位级
+  直通、EQ 与响度对正弦波的影响、增益拖动保留状态且最大相邻样本差受限、EQ/响度开关渐变防跳变
+  并恢复位级直通、快速切换下无非有限值、设置热更新）、`SpectrumTest`（12 个：FFT 单频峰值位置、
+  频段映射、无 bin 频段（44.1 kHz 的 0/2/4）返回 null、静音、DB 地板）、`SpectrumFeedTest`（6 个：环形缓冲、
+  批量推入与逐帧一致、快照、暂停清零、clear）。
+- `app`：`DspAudioProcessorTest`（10 个：旁路位级直通且驱动频谱、EQ/响度改变 PCM、设置热更新、
+  flush 清状态、float PCM 支持、不支持编码抛异常、空输入、16-bit 对称缩放与全范围 clamp、
+  批量频谱仍有效）、`TagSaveCoordinatorTest`（2 个：保存后强制重载歌词、失败不触碰状态）、
+  `LyricsStateResolverTest`（3 个：Ready/NoLyrics/读取失败→Error 重试态）、`PlaybackStorageTest`
+  新增歌词偏移 IO 线程写入与顺序测试。
 - 全量 `testDebugUnitTest`、`lintDebug`、`sbom`、`tools/generate_third_party_notices.py --check`、
   `tools/sensitive_scan.py` 与 `tools/test_sensitive_scan.py` 通过；隔离专用测试 AVD
-  `tuneunseal_verify_api34` 冒烟验证并保存截图作为验证附件（不复用日常模拟器）。
+  `tuneunseal_verify_api34` 复测并保存截图/UI XML/状态文件/像素分析输出作为验证附件
+  （不复用日常模拟器）。
 
 ## 9. 已知限制
 

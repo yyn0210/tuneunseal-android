@@ -142,6 +142,9 @@ class AppViewModel(
         updatePlaybackMetadata = { id, title, artist, album ->
             controller.updateTrackMetadata(id, title, artist, album)
         },
+        reloadLyrics = { trackId ->
+            if (lyricsTrackId == trackId) loadLyrics(trackId)
+        },
     )
 
     private val _importResult = MutableStateFlow<ImportResultUi?>(null)
@@ -150,8 +153,11 @@ class AppViewModel(
     private val _events = Channel<UiEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
 
-    /** 32-band spectrum snapshot updated ~30 fps while playing (M3). */
+    /** 32-band spectrum snapshot updated ~30 fps while the player page is visible and playing (M3). */
     val spectrum: StateFlow<FloatArray> get() = controller.spectrum
+
+    /** Called by the player page lifecycle to run the spectrum loop only while visible. */
+    fun setSpectrumConsumerActive(active: Boolean) = controller.setSpectrumConsumerActive(active)
 
     private var resultSeq = 0L
     private var lyricsJob: Job? = null
@@ -261,13 +267,8 @@ class AppViewModel(
                 queueItemsById = queueItems,
             )
         }
-        val currentId = _state.value.playback.current?.id
-        if (currentId != null && lyricsTrackId == currentId) {
-            val lyrics = _state.value.lyrics
-            if (lyrics !is LyricsUiState.Ready && lyrics !is LyricsUiState.NoLyrics) {
-                loadLyrics(currentId)
-            }
-        }
+        // Lyrics are reloaded by onPlaybackTrackChanged (track change) and by
+    // TagSaveCoordinator.reloadLyrics (tag edit of the current track).
     }
 
     // -----------------------------------------------------------------------
@@ -290,19 +291,14 @@ class AppViewModel(
         lyricsJob?.cancel()
         _state.update { it.copy(lyrics = LyricsUiState.Loading(trackId)) }
         lyricsJob = viewModelScope.launch {
-            try {
-                val inspection = gateway.inspectTrack(trackId)
-                val source = inspection?.lyricsSource?.let(::mapLyricsSource) ?: LyricsSourceUi.NONE
-                val parsed = inspection?.lyrics?.takeIf { it.isNotBlank() }?.let(Lyrics::parse)
-                val next = if (parsed != null && !parsed.isEmpty()) {
-                    LyricsUiState.Ready(trackId, parsed, source)
-                } else {
-                    LyricsUiState.NoLyrics(trackId, source)
-                }
+            val next = loadLyricsUiState(
+                trackId = trackId,
+                inspect = { gateway.inspectTrack(trackId) },
+                parse = Lyrics::parse,
+                mapSource = ::mapLyricsSource,
+            )
+            if (lyricsTrackId == trackId) {
                 _state.update { it.copy(lyrics = next) }
-            } catch (t: Throwable) {
-                t.rethrowIfCancelled()
-                _state.update { it.copy(lyrics = LyricsUiState.Error(trackId)) }
             }
         }
     }
@@ -787,7 +783,12 @@ class AppViewModel(
     // -----------------------------------------------------------------------
 
     suspend fun inspectTrack(trackId: String): TrackInspectionUi? {
-        val inspection = gateway.inspectTrack(trackId) ?: return null
+        val inspection = try {
+            gateway.inspectTrack(trackId)
+        } catch (t: Throwable) {
+            t.rethrowIfCancelled()
+            null
+        } ?: return null
         val track = _state.value.track(trackId) ?: return null
         return TrackInspectionUi(
             trackId = inspection.trackId,

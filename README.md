@@ -72,22 +72,30 @@ integration/downloads (M5), auto-update v2 and release engineering (M6), and leg
   - `core:model`: `Lyrics` LRC parser/active-line/emphasis/seek/scroll/offset helpers and
     `LyricOffsets`; `DspLogic` with the 7 desktop presets, 10 bands (31 Hz–16 kHz), ±12 dB clamp,
     0.5 dB quantisation and `custom` detection; `DspSettings` persisted in `settings.json`
-  - `core:playback/dsp`: `DspProcessor` (10 RBJ peaking biquads with `Q = 1.41`, loudness compressor
-    −12 dB threshold / 4:1 / 5 ms attack / 100 ms release / −1 dBFS peak limit), self-written
-    radix-2 FFT `Spectrum` (2048 points, Hann window, 32 log bands 30 Hz–16 kHz, −60 dB floor) and
-    `SpectrumFeed` ring buffer (16 384 samples)
+  - `core:playback/dsp`: `DspProcessor` (10 RBJ peaking biquads with `Q = 1.41` run as DF2T on all
+    bands, loudness compressor −12 dB threshold / 4:1 / 5 ms attack / 100 ms release / −1 dBFS peak
+    limit, ~10 ms coefficient / wet-dry ramps preserving filter state to avoid clicks on live
+    changes), self-written radix-2 FFT `Spectrum`/`SpectrumAnalyzer` (2048 points, Hann window, 32
+    log bands 30 Hz–16 kHz, −60 dB floor; with bin-granular mapping 29 of 32 bands have an FFT bin
+    at 44.1 kHz (bands 0/2/4 have none) and 48 kHz (bands 0/1/3 have none) and those bands stay 0,
+    recorded as an unverified difference) and `SpectrumFeed` ring buffer (16 384 samples, batched mono push,
+    locked copy + lock-free FFT)
   - `app/playback`: `DspAudioProcessor : BaseAudioProcessor` (PCM16/PCM_FLOAT, bit-exact bypass at
-    default settings, live settings updates, spectrum sampling also during bypass),
-    `DspRenderersFactory` injecting it into Media3's `DefaultAudioSink` chain before `Sonic`
-    (`enableFloatOutput=false`), `PlaybackController` DSP/lyric-offset/spectrum flows with serial-IO
-    persistence (`settings.json`, `lyric_offsets.json`) and ~33 ms spectrum polling
+    default settings, symmetric 16-bit scaling with full-range clamp, settings sanitized on main
+    thread, live updates, batched spectrum sampling also during bypass), `DspRenderersFactory`
+    injecting it into Media3's `DefaultAudioSink` chain (trimming → channelMapping → ToInt16 →
+    DspAudioProcessor → SilenceSkipping → Sonic; `enableFloatOutput=false`), `PlaybackController`
+    DSP/lyric-offset/spectrum flows with serial-IO persistence (`settings.json`,
+    `lyric_offsets.json`) and ~33 ms spectrum polling only while the Player page is RESUMED
   - `feature:lyrics`: full-screen immersive lyrics page (`player/lyrics`) with active-line emphasis,
     auto-centering scroll, tap-line seek, per-track offset −/+ 0.5 s (range ±10 s, reset), bottom
-    transport and loading/empty/error/no-track states
+    transport, ≥48dp lyric rows, loading/empty/error-retry/no-track states,
+    and forced lyric reload for the edited track after tag save
   - `feature:equalizer`: Equalizer page (`equalizer`, reachable from Player and Settings → Sound)
-    with master EQ switch, loudness levelling switch, 7 preset chips + custom marker, 10 vertical
-    sliders with 0.5 dB steps, exact numeric gain dialog (−12..+12 validation), reset and immediate
-    apply/save; Player page adds 32-bar spectrum card and Lyrics/Equalizer entries
+    with master EQ switch, loudness levelling switch, 7 preset chips + custom marker, 10 custom
+    Canvas vertical sliders (52×164dp touch area, 140dp track, 0.5 dB steps, TalkBack semantics),
+    exact numeric gain dialog (−12..+12 validation), reset and immediate apply/save; Player page adds
+    32-bar spectrum card and Lyrics/Equalizer entries with explicit content descriptions
   - `core:designsystem`: all M3 en + zh-rCN strings (key/placeholder parity tested); no new
     permissions, no `RECORD_AUDIO` (spectrum uses PCM, not `Visualizer`), no lock-screen lyrics
 - **Permissions**: manifest declares only `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
@@ -103,10 +111,10 @@ integration/downloads (M5), auto-update v2 and release engineering (M6), and leg
   [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
   [`docs/m2-design-spec.md`](docs/m2-design-spec.md); M3 design/behavior spec:
   [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
-- **Tests and checks**: 406 JVM unit tests across all modules (core:model 54, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 96, core:plugin-host 12, app 69); debug APK,
+- **Tests and checks**: 417 JVM unit tests across all modules (core:model 55, core:store 68,
+  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 12, app 74); debug APK,
   Android Lint (0 errors; all modules 42 warnings: :app 10, core:designsystem 31, feature:settings 1),
-  CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (227 files, 213 text, 1
+  CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (229 files, 215 text, 1
   allowlisted binary, 13 synthetic wasm fixtures, 0 denylist rules) and scanner regression tests
   (17 tests) pass locally. Emulator verification for M3 (Player spectrum, immersive lyrics + offset
   persistence + track-switch refresh, Equalizer presets/sliders/dialog/loudness/reset, Settings entry,
@@ -129,7 +137,9 @@ integration/downloads (M5), auto-update v2 and release engineering (M6), and leg
 3. **M3 limitations**: no lock-screen lyrics (out of scope; MediaSession stays title/artist/progress);
    spectrum comes from TuneUnseal's own decoded PCM (not system audio output) and therefore does not
    reflect other apps; DSP/loudness apply to the local Media3 playback pipeline only; AIFF remains
-   unsupported per D4 option A.
+   unsupported per D4 option A; with bin-granular band mapping, 29 of 32 spectrum bands have an FFT
+   bin at 44.1 kHz (bands 0, 2 and 4 have none) and at 48 kHz (bands 0, 1 and 3 have none); those
+   bands stay 0 (unverified against desktop `spectrum.rs`).
 4. **Known parity differences** are recorded honestly in
    [`docs/parity-differences.md`](docs/parity-differences.md) (D5 pitch behavior, D4 AIFF on the
    measured emulator, no tray/global hotkeys, Android background/SAF constraints, exported
@@ -174,7 +184,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 406 total)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 417 total)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 42 warnings = :app 10, core:designsystem 31, feature:settings 1)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host

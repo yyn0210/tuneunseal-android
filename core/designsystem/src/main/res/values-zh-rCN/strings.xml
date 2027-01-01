@@ -427,7 +427,6 @@
     <string name="player_spectrum_title">频谱</string>
     <string name="player_spectrum_cd">音频频谱</string>
 
-    <string name="lyrics_title">歌词</string>
     <string name="lyrics_loading">正在加载歌词…</string>
     <string name="lyrics_error_title">无法加载歌词</string>
     <string name="lyrics_error_desc">无法读取当前歌曲的歌词，请重试。</string>
@@ -436,7 +435,7 @@
     <string name="lyrics_no_track_title">暂无播放</string>
     <string name="lyrics_no_track_desc">播放歌曲后可在这里查看歌词。</string>
     <string name="lyrics_offset_label">歌词偏移</string>
-    <string name="lyrics_offset_cd">歌词偏移 %1$s 秒</string>
+    <string name="lyrics_offset_cd">歌词偏移 %1$s</string>
     <string name="lyrics_offset_minus_cd">歌词提前 0.5 秒</string>
     <string name="lyrics_offset_plus_cd">歌词延后 0.5 秒</string>
     <string name="lyrics_offset_reset">重置</string>

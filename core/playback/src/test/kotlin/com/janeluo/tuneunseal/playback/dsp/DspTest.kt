@@ -6,6 +6,7 @@ import com.janeluo.tuneunseal.model.EQ_PRESETS
 import com.janeluo.tuneunseal.model.clampEqGain
 import com.janeluo.tuneunseal.model.eqPreset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -13,7 +14,7 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
 
-/** Port of desktop v0.6.1 `crates/tuneunseal-player/tests/dsp_tests.rs`. */
+/** Behavior-level tests for the pure DSP processor (no desktop test source was read). */
 class DspTest {
 
     private fun sine(frequencyHz: Float, amplitude: Float, seconds: Float, sampleRate: Int = SAMPLE_RATE): FloatArray {
@@ -74,16 +75,12 @@ class DspTest {
             )
         }
     }
-
-    // Desktop `bypass_is_bit_exact_for_default_settings`
     @Test
     fun bypass_is_bit_exact_for_default_settings() {
         val input = sine(1_000.0f, 0.9f, 0.2f)
         val output = processMono(input, SAMPLE_RATE, DspSettings())
         assertBitExact(input, output)
     }
-
-    // Desktop `bypass_is_bit_exact_when_eq_is_disabled_even_with_gains`
     @Test
     fun bypass_is_bit_exact_when_eq_is_disabled_even_with_gains() {
         var input = sine(62.0f, 0.8f, 0.1f)
@@ -106,8 +103,6 @@ class DspTest {
         val processed = processInterleaved(stereo, SAMPLE_RATE, 2, settings)
         assertBitExact(stereo, processed)
     }
-
-    // Desktop `bypass_is_bit_exact_for_all_zero_gains`
     @Test
     fun bypass_is_bit_exact_for_all_zero_gains() {
         val input = sine(1_000.0f, 0.6f, 0.05f)
@@ -127,8 +122,6 @@ class DspTest {
         }
         assertBitExact(input, frames)
     }
-
-    // Desktop `eq_boost_and_cut_are_significant_at_62hz_1khz_and_8khz`
     @Test
     fun eq_boost_and_cut_are_significant_at_62hz_1khz_and_8khz() {
         for (frequency in listOf(62.0f, 1_000.0f, 8_000.0f)) {
@@ -147,8 +140,6 @@ class DspTest {
             assertTrue(cut.all { it.isFinite() })
         }
     }
-
-    // Desktop `eq_boost_reduces_the_other_sampled_frequencies_only_mildly`
     @Test
     fun eq_boost_reduces_the_other_sampled_frequencies_only_mildly() {
         val input62 = sine(62.0f, 0.2f, 0.8f)
@@ -161,8 +152,6 @@ class DspTest {
         assertTrue("62 Hz band gain = $db62 dB", db62 > 3.5)
         assertTrue("8 kHz should be almost untouched ($db8k dB)", abs(db8k) < 1.0)
     }
-
-    // Desktop `eq_operates_at_44k1_48k_and_96k`
     @Test
     fun eq_operates_at_44k1_48k_and_96k() {
         for (sampleRate in listOf(44_100, 48_000, 96_000)) {
@@ -182,8 +171,6 @@ class DspTest {
             assertTrue("$sampleRate Hz: gain $gainDb dB", gainDb > 3.5)
         }
     }
-
-    // Desktop `presets_match_the_shared_model_and_are_sanitized`
     @Test
     fun presets_match_the_shared_model_and_are_sanitized() {
         val expected = listOf(
@@ -222,15 +209,15 @@ class DspTest {
             loudnessEnabled = false,
         )
         val processor = DspProcessor(SAMPLE_RATE, dirty)
-        assertEquals("flat", processor.settings().eqPreset)
+        // Preset is recomputed from the normalized gains; these gains do not
+        // match any built-in preset, so the unknown id becomes custom.
+        assertEquals("custom", processor.settings().eqPreset)
         assertEquals(12.0, processor.settings().eqGainsDb[0], 0.0)
         assertEquals(-12.0, processor.settings().eqGainsDb[1], 0.0)
         assertEquals(0.0, processor.settings().eqGainsDb[2], 0.0)
         assertEquals(0.0, processor.settings().eqGainsDb[3], 0.0)
         assertEquals(12.0, clampEqGain(42.0), 0.0)
     }
-
-    // Desktop `loudness_limits_peaks_and_lowers_rms_for_a_large_sine`
     @Test
     fun loudness_limits_peaks_and_lowers_rms_for_a_large_sine() {
         val input = sine(1_000.0f, 0.8f, 2.0f)
@@ -248,8 +235,6 @@ class DspTest {
         val out = processMono(burst, SAMPLE_RATE, loudnessOnly())
         assertTrue(out.all { abs(it) <= LOUDNESS_LIMIT + 1.0e-6f })
     }
-
-    // Desktop `loudness_leaves_small_signals_essentially_unchanged`
     @Test
     fun loudness_leaves_small_signals_essentially_unchanged() {
         val input = sine(1_000.0f, 0.05f, 1.0f)
@@ -259,8 +244,6 @@ class DspTest {
         assertTrue("small signal changed by $maxDiff", maxDiff < 1.0e-6f)
         assertTrue(processed.all { it.isFinite() })
     }
-
-    // Desktop `loudness_links_channels_and_limits_each_channel`
     @Test
     fun loudness_links_channels_and_limits_each_channel() {
         val count = SAMPLE_RATE
@@ -288,8 +271,6 @@ class DspTest {
         val ratio = rms(rightOut.copyOfRange(skip, rightOut.size)) / rms(rightIn.copyOfRange(skip, rightIn.size))
         assertTrue("linked right channel was not compressed (ratio $ratio)", ratio < 0.8)
     }
-
-    // Desktop `dsp_never_emits_non_finite_values_under_rapid_changes`
     @Test
     fun dsp_never_emits_non_finite_values_under_rapid_changes() {
         val count = SAMPLE_RATE
@@ -330,7 +311,7 @@ class DspTest {
         }
     }
 
-    // Replaces desktop `dsp_source_applies_live_changes_and_tracks_metadata` at the pure processor level.
+    // Live settings changes are applied by the same processor instance while the tap sees DSP output.
     @Test
     fun live_settings_change_applies_without_recreation_and_tap_sees_dsp_output() {
         val input = sine(1_000.0f, 0.2f, 1.0f)
@@ -383,13 +364,18 @@ class DspTest {
     }
 
     @Test
-    fun settings_change_rebuilds_only_on_effective_eq_or_loudness_change() {
+    fun settings_change_starts_smoothing_only_on_effective_eq_or_loudness_change() {
         val processor = DspProcessor(SAMPLE_RATE, DspSettings(eqEnabled = true, eqGainsDb = List(10) { 0.0 }))
         processor.processFrame(floatArrayOf(0.25f))
-        // Changing non-effective metadata only keeps the transition state.
-        processor.setSettings(DspSettings(eqEnabled = true, eqPreset = "pop", eqGainsDb = List(10) { 0.0 }))
-        assertEquals("pop", processor.settings().eqPreset)
-        // Effective gain change resets EQ state but stays finite.
+        // Changing non-effective metadata (master switch while gains are flat)
+        // does not start any processing ramp and stays bit-exact bypass.
+        processor.setSettings(DspSettings(eqEnabled = false, eqGainsDb = List(10) { 0.0 }))
+        assertFalse(processor.settings().eqEnabled)
+        assertTrue(processor.isBypassing())
+        val untouched = floatArrayOf(0.25f)
+        processor.processFrame(untouched)
+        assertEquals(0.25f, untouched[0], 0.0f)
+        // Effective gain change starts a short coefficient ramp and stays finite.
         processor.setSettings(eqOnly(bandIndex(1_000.0f), 6.0))
         val frame = floatArrayOf(0.2f, -0.2f)
         processor.processFrame(frame)
@@ -414,6 +400,135 @@ class DspTest {
         val skip = SAMPLE_RATE / 10
         val gainDb = 20.0 * log10(rms(leftOut.copyOfRange(skip, leftOut.size)) / rms(left.copyOfRange(skip, left.size)))
         assertTrue("left gain $gainDb dB", gainDb > 3.5)
+    }
+
+    @Test
+    fun peaking_biquad_coefficients_boost_cut_and_are_identity_at_zero_gain() {
+        val fs = SAMPLE_RATE.toDouble()
+        val base = BiquadCoeffs(b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0)
+        val identity = base.peaking(fs, 1_000.0, 0.0, EQ_Q)
+        assertEquals(1.0, identity.b0, 0.0)
+        assertEquals(0.0, identity.b1, 0.0)
+        assertEquals(0.0, identity.b2, 0.0)
+        assertEquals(0.0, identity.a1, 0.0)
+        assertEquals(0.0, identity.a2, 0.0)
+        assertEquals(identity, base.peaking(fs, 24_000.0, 6.0, EQ_Q))
+        assertEquals(identity, base.peaking(fs, 1_000.0, Double.NaN, EQ_Q))
+
+        val boost = base.peaking(fs, 1_000.0, 6.0, EQ_Q)
+        val cut = base.peaking(fs, 1_000.0, -6.0, EQ_Q)
+        assertEquals(1.9952623, magnitudeAt(boost, 1_000.0), 0.03)
+        assertEquals(0.5011872, magnitudeAt(cut, 1_000.0), 0.01)
+        // Far from the centre frequency the peaking filter returns near unity.
+        assertEquals(1.0, magnitudeAt(boost, 60.0), 0.05)
+        assertEquals(1.0, magnitudeAt(cut, 14_000.0), 0.05)
+    }
+
+    @Test
+    fun eq_gain_drag_preserves_filter_state_and_avoids_sample_jumps() {
+        val frequency = 62.0f
+        val input = sine(frequency, 0.6f, 0.5f)
+        val band = bandIndex(frequency)
+        val processor = DspProcessor(SAMPLE_RATE, eqOnly(band, 6.0))
+        // Switch gains near a waveform peak (quarter period at 62 Hz is 194 samples).
+        val changeAt = 194
+        val out = FloatArray(input.size)
+        val frame = FloatArray(1)
+        for (i in input.indices) {
+            if (i == changeAt) processor.setSettings(eqOnly(band, 12.0))
+            frame[0] = input[i]
+            processor.processFrame(frame)
+            out[i] = frame[0]
+        }
+        assertTrue(out.all { it.isFinite() })
+        var maxDelta = 0.0f
+        for (i in 1 until out.size) {
+            maxDelta = maxOf(maxDelta, abs(out[i] - out[i - 1]))
+        }
+        // A reset of the DF2T state at the peak would jump ~0.24; the 10 ms
+        // coefficient ramp keeps the sample-to-sample delta near the signal slope.
+        assertTrue("gain drag produced a sample jump: $maxDelta", maxDelta < 0.05f)
+    }
+
+    @Test
+    fun eq_toggle_crossfades_without_clicks_and_returns_to_bit_exact_bypass() {
+        val input = sine(1_000.0f, 0.5f, 1.0f)
+        val band = bandIndex(1_000.0f)
+        val processor = DspProcessor(SAMPLE_RATE, bypassSettings())
+        val onAt = 10_000
+        val offAt = 30_000
+        val bypassedAgainAt = offAt + 1_000
+        val out = FloatArray(input.size)
+        val frame = FloatArray(1)
+        for (i in input.indices) {
+            when (i) {
+                onAt -> processor.setSettings(eqOnly(band, 12.0))
+                offAt -> processor.setSettings(bypassSettings())
+            }
+            frame[0] = input[i]
+            processor.processFrame(frame)
+            out[i] = frame[0]
+        }
+        assertTrue(out.all { it.isFinite() })
+        for (i in 0 until onAt) {
+            assertEquals(input[i], out[i], 0.0f)
+        }
+        var maxDelta = 0.0f
+        for (i in 1 until out.size) {
+            maxDelta = maxOf(maxDelta, abs(out[i] - out[i - 1]))
+        }
+        // Steady 1 kHz at the boosted amplitude has a ~0.26 slope; a hard
+        // switch to bypass at the wrong phase would jump far above this.
+        assertTrue("EQ toggle produced a jump: $maxDelta", maxDelta < 0.4f)
+        for (i in bypassedAgainAt until out.size) {
+            assertEquals(input[i], out[i], 0.0f)
+        }
+    }
+
+    @Test
+    fun loudness_toggle_ramps_without_clicks() {
+        val input = FloatArray(SAMPLE_RATE) { 0.8f }
+        val processor = DspProcessor(SAMPLE_RATE, bypassSettings())
+        val onAt = 10_000
+        val offAt = 30_000
+        val out = FloatArray(input.size)
+        val frame = FloatArray(1)
+        for (i in input.indices) {
+            when (i) {
+                onAt -> processor.setSettings(loudnessOnly())
+                offAt -> processor.setSettings(bypassSettings())
+            }
+            frame[0] = input[i]
+            processor.processFrame(frame)
+            out[i] = frame[0]
+        }
+        assertTrue(out.all { it.isFinite() })
+        assertEquals(0.8f, out[0], 0.0f)
+        // Dry 0.8 vs limited ~0.485 would step by ~0.315 without a ramp.
+        var maxDelta = 0.0f
+        for (i in 1 until out.size) {
+            maxDelta = maxOf(maxDelta, abs(out[i] - out[i - 1]))
+        }
+        assertTrue("loudness toggle produced a jump: $maxDelta", maxDelta < 0.01f)
+        // Compressed steady state is below the dry level; after ramping off the
+        // output returns to the untouched 0.8 sample.
+        assertTrue("expected loudness reduction, got ${out[onAt + 2_000]}", out[onAt + 2_000] < 0.6f)
+        assertEquals(0.8f, out[out.size - 1], 0.0f)
+    }
+
+    private fun magnitudeAt(coeffs: BiquadCoeffs, frequencyHz: Double, sampleRate: Int = SAMPLE_RATE): Double {
+        val w = TAU * frequencyHz / sampleRate.toDouble()
+        val cos1 = kotlin.math.cos(w)
+        val sin1 = kotlin.math.sin(w)
+        val cos2 = kotlin.math.cos(2.0 * w)
+        val sin2 = kotlin.math.sin(2.0 * w)
+        val numRe = coeffs.b0 + coeffs.b1 * cos1 + coeffs.b2 * cos2
+        val numIm = -(coeffs.b1 * sin1 + coeffs.b2 * sin2)
+        val denRe = 1.0 + coeffs.a1 * cos1 + coeffs.a2 * cos2
+        val denIm = -(coeffs.a1 * sin1 + coeffs.a2 * sin2)
+        val num = kotlin.math.sqrt(numRe * numRe + numIm * numIm)
+        val den = kotlin.math.sqrt(denRe * denRe + denIm * denIm)
+        return num / den
     }
 
     private companion object {

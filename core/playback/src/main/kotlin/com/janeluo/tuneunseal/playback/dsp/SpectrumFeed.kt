@@ -2,15 +2,24 @@ package com.janeluo.tuneunseal.playback.dsp
 
 /**
  * Thread-safe spectrum sampling bridge between the real-time audio thread
- * (which pushes processed frames) and the UI snapshot loop (~30 fps).
+ * (which pushes processed samples) and the snapshot consumer (~30 fps while
+ * the player page is visible).
  *
- * The audio thread only appends mono samples to a bounded ring buffer under a
- * short lock; the FFT snapshot runs on the caller's thread. When playback is
- * paused or stopped, [snapshot] clears the buffer and returns all zeros.
+ * - The audio thread pushes one already-mono-mixed batch per PCM buffer (or
+ *   chunk) under a very short lock; it never runs the FFT and never blocks on
+ *   it.
+ * - [snapshot] holds the ring-buffer lock only long enough to copy the latest
+ *   2048 samples into a reusable scratch array, then runs the FFT outside that
+ *   lock with a reusable [SpectrumAnalyzer] (own compute lock only).
+ * - When playback is paused or stopped, [snapshot] clears the buffer and
+ *   returns all zeros.
  */
 class SpectrumFeed {
     private val lock = Any()
+    private val computeLock = Any()
     private val tap = SpectrumTap()
+    private val analyzer = SpectrumAnalyzer()
+    private val snapshotScratch = FloatArray(FFT_SIZE)
 
     @Volatile
     var sampleRate: Int = DEFAULT_SAMPLE_RATE
@@ -32,6 +41,17 @@ class SpectrumFeed {
         }
     }
 
+    /**
+     * Push a batch of mono-mixed samples taken after DSP (audio thread).
+     * Called once per PCM buffer/chunk instead of once per frame.
+     */
+    fun pushMonoBatch(samples: FloatArray, count: Int) {
+        if (count <= 0 || samples.isEmpty()) return
+        synchronized(lock) {
+            tap.pushBatch(samples, count)
+        }
+    }
+
     /** Clear stored history (pause/stop). */
     fun clear() {
         synchronized(lock) { tap.clear() }
@@ -42,12 +62,18 @@ class SpectrumFeed {
      * ring buffer is cleared and every band is `0.0`.
      */
     fun snapshot(playing: Boolean): FloatArray {
-        synchronized(lock) {
-            if (!playing) {
-                tap.clear()
-                return FloatArray(SPECTRUM_BANDS)
+        if (!playing) {
+            synchronized(lock) { tap.clear() }
+            return FloatArray(SPECTRUM_BANDS)
+        }
+        synchronized(computeLock) {
+            val rate: Int
+            val count: Int
+            synchronized(lock) {
+                rate = sampleRate
+                count = tap.copyRecent(FFT_SIZE, snapshotScratch)
             }
-            return tap.snapshot(sampleRate)
+            return analyzer.compute(snapshotScratch, count, rate)
         }
     }
 

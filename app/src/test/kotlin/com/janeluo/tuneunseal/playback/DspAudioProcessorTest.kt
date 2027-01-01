@@ -66,7 +66,7 @@ class DspAudioProcessorTest {
     }
 
     @Test
-    fun flacPresetChangesPcmWhileBypassDoesNot() {
+    fun presetChangesPcmWhileDefaultBypassDoesNot() {
         val processor = DspAudioProcessor()
         configure(processor)
         processor.setDspSettings(DspSettings().copy(eqEnabled = true, eqPreset = "rock", eqGainsDb = listOf(4.0, 3.5, 2.5, 0.5, -1.5, -1.0, 1.5, 3.0, 4.0, 4.0)))
@@ -76,6 +76,38 @@ class DspAudioProcessorTest {
         val output = collect(processor, input)
         assertFalse("EQ must alter the PCM samples", original.contentEquals(output))
         assertEquals(original.size, output.size)
+    }
+
+    @Test
+    fun pcm16Scaling_isSymmetricAndClampsToFullInt16Range() {
+        assertEquals(-1.0f, pcm16ToFloat(Short.MIN_VALUE), 0.0f)
+        assertEquals(0.0f, pcm16ToFloat(0), 0.0f)
+        assertEquals(32767.0f / 32768.0f, pcm16ToFloat(Short.MAX_VALUE), 0.0f)
+        assertEquals(0.5f, pcm16ToFloat(16384), 0.0f)
+
+        assertEquals(Short.MIN_VALUE, floatToPcm16(-1.0f))
+        assertEquals(Short.MAX_VALUE, floatToPcm16(1.0f))
+        assertEquals(0, floatToPcm16(0.0f).toInt())
+        assertEquals(Short.MIN_VALUE, floatToPcm16(-2.0f))
+        assertEquals(Short.MAX_VALUE, floatToPcm16(2.0f))
+        assertEquals(0, floatToPcm16(Float.NaN).toInt())
+        assertEquals(0, floatToPcm16(Float.POSITIVE_INFINITY).toInt())
+
+        // Every int16 code round-trips via the symmetric decode/encode pair.
+        for (code in listOf(-32768, -32767, -16384, -1, 0, 1, 16384, 32766, 32767)) {
+            assertEquals(code, floatToPcm16(pcm16ToFloat(code.toShort())).toInt())
+        }
+    }
+
+    @Test
+    fun batchSpectrumFeed_stillYieldsValidSpectrum() {
+        val processor = DspAudioProcessor()
+        configure(processor)
+        val input = pcm16(44_100, 2, 4096)
+        collect(processor, input)
+        // Batch push (per chunk, not per frame) still yields a valid spectrum.
+        val spectrum = processor.spectrumFeed.snapshot(playing = true)
+        assertTrue(spectrum.any { it > 0.0f })
     }
 
     @Test
@@ -111,8 +143,8 @@ class DspAudioProcessorTest {
         configure(processor)
         val pop = DspSettings().copy(eqPreset = "pop", eqGainsDb = listOf(1.5, 3.0, 4.0, 3.0, 1.0, -0.5, -1.0, 1.0, 2.5, 2.0))
         processor.setDspSettings(pop)
-
-        val first = collect(processor, pcm16(44_100, 1, 512))
+        // Warm up one buffer so the 10 ms coefficient ramp settles.
+        collect(processor, pcm16(44_100, 1, 512))
         assertTrue(processor.spectrumFeed.snapshot(playing = true).any { it > 0.0f })
 
         processor.flush()
@@ -120,6 +152,8 @@ class DspAudioProcessorTest {
         assertEquals(C.ENCODING_PCM_16BIT, processor.configuredEncoding)
         assertFalse(processor.spectrumFeed.snapshot(playing = true).any { it > 0.0f })
 
+        val first = collect(processor, pcm16(44_100, 1, 512))
+        processor.flush()
         val second = collect(processor, pcm16(44_100, 1, 512))
         assertArrayEquals("flush must zero filter state for an identical buffer", first, second)
     }

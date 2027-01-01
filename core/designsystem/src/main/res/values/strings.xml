@@ -427,7 +427,6 @@
     <string name="player_spectrum_title">Spectrum</string>
     <string name="player_spectrum_cd">Audio spectrum</string>
 
-    <string name="lyrics_title">Lyrics</string>
     <string name="lyrics_loading">Loading lyrics…</string>
     <string name="lyrics_error_title">Couldn\'t load lyrics</string>
     <string name="lyrics_error_desc">The lyrics for this track couldn\'t be read. Try again.</string>
@@ -436,7 +435,7 @@
     <string name="lyrics_no_track_title">Nothing playing</string>
     <string name="lyrics_no_track_desc">Start a track to see its lyrics here.</string>
     <string name="lyrics_offset_label">Offset</string>
-    <string name="lyrics_offset_cd">Lyric offset %1$s seconds</string>
+    <string name="lyrics_offset_cd">Lyric offset %1$s</string>
     <string name="lyrics_offset_minus_cd">Lyrics earlier by 0.5 seconds</string>
     <string name="lyrics_offset_plus_cd">Lyrics later by 0.5 seconds</string>
     <string name="lyrics_offset_reset">Reset</string>

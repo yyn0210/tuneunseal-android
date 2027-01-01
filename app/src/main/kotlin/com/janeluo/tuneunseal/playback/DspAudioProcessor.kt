@@ -13,6 +13,26 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
+/** Symmetric 16-bit PCM decode: -32768 → -1.0, 0 → 0.0, 32767 → 32767/32768. */
+internal fun pcm16ToFloat(sample: Short): Float = sample / 32768.0f
+
+/**
+ * Symmetric 16-bit PCM encode: `value * 32768`, rounded and clamped to the
+ * full int16 range `[-32768, 32767]` so `-32768`/`32767` round-trip exactly.
+ */
+internal fun floatToPcm16(value: Float): Short {
+    val clean = if (value.isFinite()) value else 0.0f
+    val scaled = clean * 32768.0f
+    val rounded = if (scaled >= 32767.0f) {
+        32767
+    } else if (scaled <= -32768.0f) {
+        -32768
+    } else {
+        scaled.roundToInt()
+    }
+    return rounded.toShort()
+}
+
 /**
  * Media3 [androidx.media3.common.audio.AudioProcessor] adapter for the pure
  * [DspProcessor] chain and the post-DSP spectrum tap.
@@ -22,12 +42,16 @@ import kotlin.math.roundToInt
  * - Accepts 16-bit PCM (the format Media3's pipeline delivers after its
  *   built-in `ToInt16PcmAudioProcessor`) and float PCM (for direct tests /
  *   float sources). Output format always equals input format.
- * - When EQ is disabled (or all gains are 0 dB) and loudness is off, the input
- *   bytes are copied to the output unchanged — bit-exact bypass — while the
- *   spectrum tap still samples the same PCM.
- * - Settings are published from the main thread through a volatile field and
- *   picked up on the audio thread between buffers (thread-safe, lock-free on
- *   the audio path except the short spectrum ring-buffer lock).
+ * - When EQ is disabled (or all gains are 0 dB) and loudness is off and every
+ *   transition ramp has settled, the input bytes are copied to the output
+ *   unchanged — bit-exact bypass — while the spectrum tap still samples the
+ *   same PCM. During a 10 ms transition ramp the DspProcessor keeps running
+ *   so toggling effects never produces a sample step.
+ * - Settings are published from the main thread through a volatile field,
+ *   already sanitized there, and picked up on the audio thread between
+ *   buffers. Spectrum samples are mixed to mono into a preallocated buffer
+ *   and committed to [SpectrumFeed] in batches (one short lock per chunk),
+ *   never per frame.
  */
 @OptIn(UnstableApi::class)
 class DspAudioProcessor(
@@ -39,6 +63,7 @@ class DspAudioProcessor(
 
     private var processor: DspProcessor? = null
     private var frameScratch = FloatArray(0)
+    private var spectrumMonoScratch = FloatArray(0)
     private var encoding: Int = C.ENCODING_INVALID
 
     /** Last PCM encoding accepted by [onConfigure] (for diagnostics/tests). */
@@ -75,6 +100,7 @@ class DspAudioProcessor(
         configuredChannelCount = inputAudioFormat.channelCount
         processor = DspProcessor(inputAudioFormat.sampleRate, pendingSettings)
         frameScratch = FloatArray(inputAudioFormat.channelCount)
+        spectrumMonoScratch = FloatArray(SPECTRUM_CHUNK_FRAMES)
         spectrumFeed.configure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
         return inputAudioFormat
     }
@@ -89,6 +115,7 @@ class DspAudioProcessor(
         processor = null
         encoding = C.ENCODING_INVALID
         frameScratch = FloatArray(0)
+        spectrumMonoScratch = FloatArray(0)
         spectrumFeed.clear()
     }
 
@@ -113,48 +140,53 @@ class DspAudioProcessor(
         input.limit(start + usable)
 
         if (usable > 0) {
-            val settings = pendingSettings.sanitized()
-            p.setSettings(settings)
-            val active = settings.eqEffective() || settings.loudnessEnabled
+            val settings = pendingSettings
+            p.setSanitizedSettings(settings)
+            val bypass = p.isBypassing()
             val frame = frameScratch
-            if (!active) {
-                // Bit-exact bypass: copy the original bytes, sample the PCM
-                // for the spectrum tap only (output bytes are untouched).
-                var pos = start
-                val end = start + usable
-                while (pos < end) {
-                    if (encoding == C.ENCODING_PCM_FLOAT) {
-                        for (c in 0 until channels) frame[c] = input.getFloat(pos + c * 4)
-                    } else {
-                        for (c in 0 until channels) frame[c] = input.getShort(pos + c * 2) / 32768.0f
-                    }
-                    spectrumFeed.pushFrame(frame, channels)
-                    pos += frameSize
+            val mono = spectrumMonoScratch
+            var monoCount = 0
+            var pos = start
+            val end = start + usable
+            while (pos < end) {
+                var sum = 0.0f
+                if (encoding == C.ENCODING_PCM_FLOAT) {
+                    for (c in 0 until channels) frame[c] = input.getFloat(pos + c * 4)
+                } else {
+                    for (c in 0 until channels) frame[c] = pcm16ToFloat(input.getShort(pos + c * 2))
                 }
+                if (!bypass) {
+                    p.processFrame(frame)
+                }
+                for (c in 0 until channels) {
+                    val sample = frame[c]
+                    sum += if (sample.isFinite()) sample else 0.0f
+                }
+                if (!bypass) {
+                    if (encoding == C.ENCODING_PCM_FLOAT) {
+                        for (c in 0 until channels) output.putFloat(frame[c])
+                    } else {
+                        for (c in 0 until channels) output.putShort(floatToPcm16(frame[c]))
+                    }
+                }
+                mono[monoCount] = sum / channels
+                monoCount += 1
+                if (monoCount == mono.size) {
+                    spectrumFeed.pushMonoBatch(mono, monoCount)
+                    monoCount = 0
+                }
+                pos += frameSize
+            }
+            if (monoCount > 0) {
+                spectrumFeed.pushMonoBatch(mono, monoCount)
+            }
+            if (bypass) {
+                // Bit-exact bypass: copy the original bytes after sampling the
+                // PCM for the spectrum tap (output bytes are untouched).
                 val copy = inputBuffer.duplicate()
                 copy.position(start)
                 copy.limit(start + usable)
                 output.put(copy)
-            } else {
-                var pos = start
-                val end = start + usable
-                while (pos < end) {
-                    if (encoding == C.ENCODING_PCM_FLOAT) {
-                        for (c in 0 until channels) frame[c] = input.getFloat(pos + c * 4)
-                        p.processFrame(frame)
-                        for (c in 0 until channels) output.putFloat(frame[c])
-                    } else {
-                        for (c in 0 until channels) frame[c] = input.getShort(pos + c * 2) / 32768.0f
-                        p.processFrame(frame)
-                        for (c in 0 until channels) {
-                            val clean = if (frame[c].isFinite()) frame[c] else 0.0f
-                            val clamped = clean.coerceIn(-1.0f, 1.0f)
-                            output.putShort((clamped * 32767.0f).roundToInt().toShort())
-                        }
-                    }
-                    spectrumFeed.pushFrame(frame, channels)
-                    pos += frameSize
-                }
             }
         }
         // Preserve any trailing partial frame bytes unchanged (defensive;
@@ -168,5 +200,10 @@ class DspAudioProcessor(
         }
         inputBuffer.position(start + remaining)
         output.flip()
+    }
+
+    private companion object {
+        /** Mono spectrum samples batched between short ring-buffer locks. */
+        const val SPECTRUM_CHUNK_FRAMES = 2048
     }
 }

@@ -361,7 +361,7 @@ private fun ReadyLyricsContent(
                                 .clickable(onClickLabel = seekLabel) {
                                     onSeekLine(lyricSeekTarget(line.timestampMs, offsetMs))
                                 }
-                                .padding(vertical = if (emphasis == LyricLineEmphasis.ACTIVE) 12.dp else 8.dp),
+                                .padding(vertical = 12.dp),
                         )
                     }
                 }

@@ -9,7 +9,7 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.sin
 
-/** Port of desktop v0.6.1 `crates/tuneunseal-player/tests/spectrum_tests.rs`. */
+/** Behavior-level tests for the pure FFT/spectrum code (no desktop test source was read). */
 class SpectrumTest {
 
     private fun sine(frequencyHz: Float, amplitude: Float, sampleRate: Int, seconds: Float): FloatArray {
@@ -68,13 +68,15 @@ class SpectrumTest {
             }
         }
         assertTrue(saw1k)
+        // Known documented difference (unverified against desktop spectrum.rs):
+        // band 0 is 30–36.5 Hz, which contains no FFT bin at 44.1/48 kHz
+        // (bin width 21.5/23.4 Hz), so it has no bins and stays at 0.
+        assertNull(bandBinRange(0, 44_100))
         assertNull(bandBinRange(0, 48_000))
         assertNull(bandBinRange(31, 8_000))
         assertNull(bandBinRange(31, 0))
         assertNull(bandBinRange(32, 48_000))
     }
-
-    // Desktop `one_khz_sine_is_loudest_in_the_one_khz_band`
     @Test
     fun one_khz_sine_is_loudest_in_the_one_khz_band() {
         val sampleRate = 48_000
@@ -94,8 +96,6 @@ class SpectrumTest {
             }
         }
     }
-
-    // Desktop `silence_empty_and_padding_produce_zero_levels`
     @Test
     fun silence_empty_and_padding_produce_zero_levels() {
         val zero = FloatArray(SPECTRUM_BANDS)
@@ -104,8 +104,6 @@ class SpectrumTest {
         assertArrayEquals(zero, computeSpectrum(sine(1_000.0f, 0.8f, 48_000, 0.1f), 0), 0.0f)
         assertArrayEquals(zero, computeSpectrum(FloatArray(512) { Float.NaN }, 48_000), 0.0f)
     }
-
-    // Desktop `short_input_is_zero_padded_at_the_beginning`
     @Test
     fun short_input_is_zero_padded_at_the_beginning() {
         val sampleRate = 48_000
@@ -119,8 +117,6 @@ class SpectrumTest {
         System.arraycopy(short, 0, padded, FFT_SIZE - short.size, short.size)
         assertArrayEquals(levels, computeSpectrum(padded, sampleRate), 0.0f)
     }
-
-    // Desktop `only_the_latest_2048_samples_are_used`
     @Test
     fun only_the_latest_2048_samples_are_used() {
         val sampleRate = 48_000
@@ -129,8 +125,6 @@ class SpectrumTest {
         val levels = computeSpectrum(combined, sampleRate)
         assertArrayEquals(FloatArray(SPECTRUM_BANDS), levels, 0.0f)
     }
-
-    // Desktop `bands_beyond_nyquist_are_zero`
     @Test
     fun bands_beyond_nyquist_are_zero() {
         val sampleRate = 8_000
@@ -150,8 +144,6 @@ class SpectrumTest {
         assertTrue(sawZeroHighBand)
         assertTrue("the 1 kHz band should exist", levels.any { it > 0.4f })
     }
-
-    // Desktop `band_mapping_midpoints_land_in_their_own_band`
     @Test
     fun band_mapping_midpoints_land_in_their_own_band() {
         val edges = bandEdges()
@@ -167,8 +159,6 @@ class SpectrumTest {
         assertNull(bandIndexForFrequency(29.0f))
         assertNull(bandIndexForFrequency(16_001.0f))
     }
-
-    // Desktop `ring_buffer_keeps_the_latest_samples_and_has_enough_capacity`
     @Test
     fun ring_buffer_keeps_the_latest_samples_and_has_enough_capacity() {
         val tap = SpectrumTap()
@@ -187,8 +177,6 @@ class SpectrumTest {
         assertTrue(tap.isEmpty())
         assertEquals(0, tap.recent(16).size)
     }
-
-    // Desktop `tap_mixes_channels_and_ignores_non_finite_values`
     @Test
     fun tap_mixes_channels_and_ignores_non_finite_values() {
         val tap = SpectrumTap()
@@ -200,8 +188,6 @@ class SpectrumTest {
         tap.push(Float.POSITIVE_INFINITY)
         assertArrayEquals(floatArrayOf(0.0f), tap.recent(1), 0.0f)
     }
-
-    // Desktop `tap_snapshot_matches_direct_fft_of_recent_samples`
     @Test
     fun tap_snapshot_matches_direct_fft_of_recent_samples() {
         val sampleRate = 48_000

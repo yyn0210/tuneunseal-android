@@ -6,8 +6,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricsTest {
-
-    // Desktop `lyrics.rs::tests::parses_multiple_timestamps_and_sorts`
     @Test
     fun parses_multiple_timestamps_and_sorts() {
         val lrc = "[ti:Test]\n[00:10.50][00:20.125]Chorus\n[00:01.00]Intro\n[00:05]Verse\n[00:07.500]   \n[ar:Artist]\n"
@@ -23,8 +21,6 @@ class LyricsTest {
             got,
         )
     }
-
-    // Desktop `lyrics.rs::tests::active_line_boundaries`
     @Test
     fun active_line_boundaries() {
         val lyrics = Lyrics.parse("[00:01.00]A\n[00:02.50]B\n[00:04.00]C")
@@ -36,16 +32,12 @@ class LyricsTest {
         assertEquals(2, lyrics.activeLineAt(4_000))
         assertEquals(2, lyrics.activeLineAt(1_000_000))
     }
-
-    // Desktop `lyrics.rs::tests::plain_text_and_missing_tags_yield_empty`
     @Test
     fun plain_text_and_missing_tags_yield_empty() {
         val lyrics = Lyrics.parse("[ti:Only metadata]\nplain line\n[00:00.00]\n")
         assertTrue(lyrics.isEmpty())
         assertNull(lyrics.activeLineAt(100))
     }
-
-    // Desktop `lyrics.rs::tests::same_timestamp_keeps_source_order`
     @Test
     fun same_timestamp_keeps_source_order() {
         val lyrics = Lyrics.parse("[00:01.00]first\n[00:01.000]second")
@@ -53,8 +45,6 @@ class LyricsTest {
         assertEquals("second", lyrics.lines[1].text)
         assertEquals(1, lyrics.activeLineAt(1_000))
     }
-
-    // Desktop `lyrics.rs::tests::malformed_timestamps_are_ignored`
     @Test
     fun malformed_timestamps_are_ignored() {
         val lyrics = Lyrics.parse("[00:61.00]bad\n[xx:yy]bad2\n[00:01.1234]bad3\n[00:02.00]ok")
@@ -62,8 +52,6 @@ class LyricsTest {
         assertEquals("ok", lyrics.lines[0].text)
         assertEquals(2_000L, lyrics.lines[0].timestampMs)
     }
-
-    // Desktop `lyrics.rs::tests::offset_shifts_active_line_and_clamps`
     @Test
     fun offset_shifts_active_line_and_clamps() {
         val lyrics = Lyrics.parse("[00:01.00]A\n[00:03.00]B\n[00:05.00]C")
@@ -112,7 +100,7 @@ class LyricsTest {
     }
 
     @Test
-    fun emphasis_and_offset_labels_match_desktop() {
+    fun emphasis_and_offset_labels_are_stable() {
         assertEquals(LyricLineEmphasis.ACTIVE, lyricLineEmphasis(3, 3))
         assertEquals(LyricLineEmphasis.ADJACENT, lyricLineEmphasis(2, 3))
         assertEquals(LyricLineEmphasis.ADJACENT, lyricLineEmphasis(4, 3))
@@ -121,5 +109,15 @@ class LyricsTest {
         assertEquals("0.0s", formatLyricOffsetSeconds(0))
         assertEquals("+0.5s", formatLyricOffsetSeconds(500))
         assertEquals("-1.0s", formatLyricOffsetSeconds(-1_000))
+    }
+
+    @Test
+    fun scroll_target_clamps_and_handles_empty_or_no_active_line() {
+        assertNull(lyricScrollTargetIndex(null, 5))
+        assertNull(lyricScrollTargetIndex(0, 0))
+        assertEquals(0, lyricScrollTargetIndex(0, 5))
+        assertEquals(3, lyricScrollTargetIndex(3, 5))
+        assertEquals(4, lyricScrollTargetIndex(9, 5))
+        assertEquals(0, lyricScrollTargetIndex(-1, 5))
     }
 }

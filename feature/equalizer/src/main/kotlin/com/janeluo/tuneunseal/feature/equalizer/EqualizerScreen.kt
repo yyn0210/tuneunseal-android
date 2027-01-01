@@ -1,6 +1,11 @@
 package com.janeluo.tuneunseal.feature.equalizer
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,21 +44,28 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -197,29 +209,43 @@ fun EqualizerScreen(
                                 modifier = Modifier.heightIn(min = 48.dp),
                             )
                         }
-                        if (dsp.isCustomPreset()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.eq_preset_custom),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                )
-                            }
+                        // The Custom chip is always composed (transparent and hidden from
+                        // accessibility when a preset matches) so switching flat/custom during a
+                        // slider drag never adds a FlowRow item or shifts the sliders under the
+                        // finger.
+                        val isCustom = dsp.isCustomPreset()
+                        val customModifier = if (isCustom) {
+                            Modifier
+                        } else {
+                            Modifier.clearAndSetSemantics {}
                         }
-                    }
-                    if (dsp.isCustomPreset()) {
-                        Text(
-                            text = stringResource(R.string.eq_preset_custom_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isCustom) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                Color.Transparent
+                            },
+                            contentColor = if (isCustom) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                Color.Transparent
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isCustom) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .then(customModifier),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.eq_preset_custom),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isCustom) Color.Unspecified else Color.Transparent,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
                     }
                 }
 
@@ -251,6 +277,16 @@ fun EqualizerScreen(
                                     onEditRequested = { editingBand = index },
                                 )
                             }
+                        }
+                        // Custom hint lives below the sliders so appearing/disappearing never
+                        // shifts the drag targets.
+                        if (dsp.isCustomPreset()) {
+                            Text(
+                                text = stringResource(R.string.eq_preset_custom_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
                         }
                         Text(
                             text = stringResource(R.string.eq_band_scale_hint),
@@ -297,18 +333,19 @@ private fun EqualizerBandColumn(
         frequencyLabel,
         formatEqGainDb(gainDb),
     )
-    val sliderState = rememberSliderState(
-        gainDb.toFloat(),
-        47,
-        null,
-        EQ_GAIN_MIN_DB.toFloat()..EQ_GAIN_MAX_DB.toFloat(),
-    )
-    sliderState.onValueChange = { raw ->
-        onSetBandGain(index, quantizeEqGain(raw.toDouble()))
-    }
-    LaunchedEffect(gainDb) {
-        if (abs(sliderState.value - gainDb.toFloat()) > 0.001f) {
-            sliderState.value = gainDb.toFloat()
+    val sliderColors = SliderDefaults.colors()
+    val activeColor = sliderColors.activeTrackColor
+    val trackColor = sliderColors.inactiveTrackColor
+    val thumbColor = sliderColors.thumbColor
+    val density = LocalDensity.current
+    val verticalPaddingPx = with(density) { 12.dp.toPx() }
+    var heightPx by remember { mutableFloatStateOf(0f) }
+    val updateFromY: (Float) -> Unit = { y ->
+        if (heightPx > verticalPaddingPx * 2f) {
+            val usable = heightPx - verticalPaddingPx * 2f
+            val fraction = (1f - (y - verticalPaddingPx) / usable).coerceIn(0f, 1f)
+            val raw = EQ_GAIN_MIN_DB + fraction.toDouble() * (EQ_GAIN_MAX_DB - EQ_GAIN_MIN_DB)
+            onSetBandGain(index, quantizeEqGain(raw))
         }
     }
     Column(
@@ -328,21 +365,77 @@ private fun EqualizerBandColumn(
             )
         }
         Box(
-            modifier = Modifier.size(width = 48.dp, height = 150.dp),
-            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .width(52.dp)
+                .height(164.dp)
+                .onSizeChanged { heightPx = it.height.toFloat() }
+                .pointerInput(index, heightPx, verticalPaddingPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        updateFromY(down.position.y)
+                        down.consume()
+                        drag(down.id) { change ->
+                            updateFromY(change.position.y)
+                            change.consume()
+                        }
+                    }
+                }
+                .semantics(mergeDescendants = true) {
+                    contentDescription = sliderCd
+                    stateDescription = gainLabel
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = gainDb.toFloat(),
+                        range = EQ_GAIN_MIN_DB.toFloat()..EQ_GAIN_MAX_DB.toFloat(),
+                        steps = 47,
+                    )
+                    setProgress { value ->
+                        onSetBandGain(index, quantizeEqGain(value.toDouble()))
+                        true
+                    }
+                }
+                .focusable(),
         ) {
-            Slider(
-                state = sliderState,
-                modifier = Modifier
-                    .width(140.dp)
-                    .rotate(-90f)
-                    .semantics {
-                        contentDescription = sliderCd
-                        stateDescription = gainLabel
-                    },
-                enabled = true,
-                colors = SliderDefaults.colors(),
-            )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val top = verticalPaddingPx
+                val bottom = size.height - verticalPaddingPx
+                val usable = bottom - top
+                val fraction = ((gainDb - EQ_GAIN_MIN_DB) / (EQ_GAIN_MAX_DB - EQ_GAIN_MIN_DB))
+                    .toFloat()
+                    .coerceIn(0f, 1f)
+                val thumbY = bottom - usable * fraction
+                val trackWidth = 6.dp.toPx()
+                drawLine(
+                    color = trackColor,
+                    start = Offset(cx, top),
+                    end = Offset(cx, bottom),
+                    strokeWidth = trackWidth,
+                    cap = StrokeCap.Round,
+                )
+                if (thumbY < bottom) {
+                    drawLine(
+                        color = activeColor,
+                        start = Offset(cx, thumbY),
+                        end = Offset(cx, bottom),
+                        strokeWidth = trackWidth,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                // Subtle 0 dB reference tick on the track edge.
+                val zeroY = bottom - usable * 0.5f
+                drawLine(
+                    color = trackColor,
+                    start = Offset(cx + trackWidth * 1.4f, zeroY),
+                    end = Offset(cx + trackWidth * 2.4f, zeroY),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    color = thumbColor,
+                    radius = 9.dp.toPx(),
+                    center = Offset(cx, thumbY),
+                )
+            }
         }
         Text(
             text = stringResource(R.string.eq_band_freq, frequencyLabel),
@@ -391,7 +484,7 @@ private fun EqualizerGainDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { if (valid && parsed != null) onApply(parsed) },
+                onClick = { if (parsed != null) onApply(parsed) },
                 enabled = valid,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {

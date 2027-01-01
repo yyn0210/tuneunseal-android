@@ -11,8 +11,9 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Real-time DSP chain: 10-band peaking equalizer and loudness levelling,
- * ported 1:1 from desktop v0.6.1 `tuneunseal-player/src/dsp.rs`.
+ * Real-time DSP chain: 10-band peaking equalizer and loudness levelling.
+ * Behavior-level parity with desktop v0.6.1 `dsp.rs` (same frequencies, Q,
+ * loudness constants and preset gains).
  */
 
 /** Quality factor of every peaking EQ band. */
@@ -35,6 +36,12 @@ const val LOUDNESS_LIMIT: Float = 0.89125094f
 
 /** Linear threshold corresponding to -12 dBFS. */
 const val LOUDNESS_THRESHOLD: Double = 0.25118864315095757
+
+/**
+ * Duration of coefficient and loudness-mix ramps used to avoid clicks when
+ * toggling the equalizer/loudness or dragging a gain slider (5–20 ms).
+ */
+const val PARAMETER_RAMP_MS: Double = 10.0
 
 private val IDENTITY_EQ = BiquadCoeffs(b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0)
 
@@ -80,13 +87,37 @@ internal data class BiquadCoeffs(
  *
  * Every channel has its own Direct Form II Transposed EQ state. The loudness
  * compressor uses a single linked peak envelope shared by all channels.
+ *
+ * Click-free live changes:
+ * - EQ coefficient changes (preset switch, gain drag, EQ on/off) are linearly
+ *   interpolated over [PARAMETER_RAMP_MS] while the DF2T filter state is
+ *   preserved (never cleared on a gain change).
+ * - Loudness enable/disable cross-fades between the pre-loudness and
+ *   compressed samples over [PARAMETER_RAMP_MS].
+ * - The loudness envelope itself is never reset while audible, so releasing a
+ *   compressed signal ramps down smoothly.
+ * - When both effects are off and all ramps have finished, processing returns
+ *   to a bit-exact bypass (input samples are left untouched).
  */
 class DspProcessor(sampleRate: Int, settings: DspSettings) {
     private var sampleRate: Int = sampleRate
     private var settings: DspSettings = settings.sanitized()
-    private var eqActive: Boolean = this.settings.eqEffective()
-    private var loudnessActive: Boolean = this.settings.loudnessEnabled
-    private val coeffs = Array(EQ_BAND_COUNT) { IDENTITY_EQ }
+    private var eqTargetActive: Boolean = this.settings.eqEffective()
+    private var loudnessTarget: Boolean = this.settings.loudnessEnabled
+    private var hardBypass: Boolean = !eqTargetActive && !loudnessTarget
+
+    private val coeffsCurrent = Array(EQ_BAND_COUNT) { IDENTITY_EQ }
+    private val coeffsFrom = Array(EQ_BAND_COUNT) { IDENTITY_EQ }
+    private val coeffsTo = Array(EQ_BAND_COUNT) { IDENTITY_EQ }
+    private var coeffRampPos: Int = 0
+    private var coeffRampTotal: Int = 0
+
+    private var loudnessMix: Double = if (this.settings.loudnessEnabled) 1.0 else 0.0
+    private var loudnessMixFrom: Double = loudnessMix
+    private var loudnessMixTo: Double = loudnessMix
+    private var loudnessRampPos: Int = 0
+    private var loudnessRampTotal: Int = 0
+
     private var channelStates = ArrayList<DoubleArray>(2)
     private var envelope: Double = 0.0
     private var attackCoef: Double = 0.0
@@ -97,7 +128,12 @@ class DspProcessor(sampleRate: Int, settings: DspSettings) {
         val coefficients = envelopeCoefficients(this.sampleRate)
         attackCoef = coefficients.first
         releaseCoef = coefficients.second
-        rebuildCoefficients()
+        val targets = targetCoeffs(eqTargetActive, this.settings.eqGainsDb)
+        for (band in 0 until EQ_BAND_COUNT) {
+            coeffsCurrent[band] = targets[band]
+            coeffsFrom[band] = targets[band]
+            coeffsTo[band] = targets[band]
+        }
     }
 
     fun sampleRate(): Int = sampleRate
@@ -105,27 +141,46 @@ class DspProcessor(sampleRate: Int, settings: DspSettings) {
     fun settings(): DspSettings = settings
 
     /**
-     * Updates the settings, rebuilding coefficients and clearing transient
-     * state only when the effective EQ or loudness configuration changes.
+     * True when the processor is currently in bit-exact bypass: both effects
+     * are disabled and no click-avoidance ramp is pending.
+     */
+    fun isBypassing(): Boolean =
+        !eqTargetActive && !loudnessTarget && !coeffRampActive() && loudnessMix == 0.0
+
+    /**
+     * Updates the settings, smoothing coefficient and loudness transitions
+     * instead of resetting filter state or stepping the output.
      */
     fun setSettings(incomingRaw: DspSettings) {
-        val incoming = incomingRaw.sanitized()
-        if (incoming == settings) return
-        val nextEqActive = incoming.eqEffective()
-        val eqChanged = nextEqActive != eqActive ||
-            (nextEqActive && incoming.eqGainsDb != settings.eqGainsDb)
-        val nextLoudness = incoming.loudnessEnabled
-        val loudnessChanged = nextLoudness != loudnessActive
+        applySettings(incomingRaw.sanitized())
+    }
 
+    /**
+     * Audio-thread entry point for settings that were already sanitized by the
+     * publishing thread; avoids re-sanitizing (and allocating gain lists) for
+     * every PCM buffer.
+     */
+    fun setSanitizedSettings(incoming: DspSettings) {
+        if (incoming == settings) return
+        applySettings(incoming)
+    }
+
+    private fun applySettings(incoming: DspSettings) {
+        if (incoming == settings) return
+        val previous = settings
         settings = incoming
-        eqActive = nextEqActive
-        loudnessActive = nextLoudness
-        if (eqChanged) {
-            rebuildCoefficients()
-            resetEqState()
+        val nextEqActive = incoming.eqEffective()
+        val gainsChanged = nextEqActive && incoming.eqGainsDb != previous.eqGainsDb
+        if (nextEqActive != eqTargetActive || gainsChanged) {
+            eqTargetActive = nextEqActive
+            val targets = targetCoeffs(nextEqActive, incoming.eqGainsDb)
+            startCoeffRamp(targets)
         }
-        if (loudnessChanged) {
-            envelope = 0.0
+        eqTargetActive = nextEqActive
+        val nextLoudness = incoming.loudnessEnabled
+        if (nextLoudness != loudnessTarget) {
+            loudnessTarget = nextLoudness
+            startLoudnessRamp(to = if (nextLoudness) 1.0 else 0.0)
         }
     }
 
@@ -133,36 +188,118 @@ class DspProcessor(sampleRate: Int, settings: DspSettings) {
     fun setSampleRate(newSampleRate: Int) {
         if (newSampleRate == sampleRate) return
         sampleRate = newSampleRate
-        rebuildCoefficients()
+        val targets = targetCoeffs(eqTargetActive, settings.eqGainsDb)
+        for (band in 0 until EQ_BAND_COUNT) {
+            coeffsCurrent[band] = targets[band]
+            coeffsFrom[band] = targets[band]
+            coeffsTo[band] = targets[band]
+        }
+        coeffRampPos = 0
+        coeffRampTotal = 0
         resetEqState()
         val coefficients = envelopeCoefficients(newSampleRate)
         attackCoef = coefficients.first
         releaseCoef = coefficients.second
         envelope = 0.0
+        loudnessMix = if (loudnessTarget) 1.0 else 0.0
+        loudnessMixFrom = loudnessMix
+        loudnessMixTo = loudnessMix
+        loudnessRampPos = 0
+        loudnessRampTotal = 0
+        hardBypass = !eqTargetActive && !loudnessTarget
     }
 
     /** Clears filter and compressor state (for a seek or a new track). */
     fun reset() {
         resetEqState()
         envelope = 0.0
+        val targets = targetCoeffs(eqTargetActive, settings.eqGainsDb)
+        for (band in 0 until EQ_BAND_COUNT) {
+            coeffsCurrent[band] = targets[band]
+            coeffsFrom[band] = targets[band]
+            coeffsTo[band] = targets[band]
+        }
+        coeffRampPos = 0
+        coeffRampTotal = 0
+        loudnessMix = if (loudnessTarget) 1.0 else 0.0
+        loudnessMixFrom = loudnessMix
+        loudnessMixTo = loudnessMix
+        loudnessRampPos = 0
+        loudnessRampTotal = 0
+        hardBypass = !eqTargetActive && !loudnessTarget
     }
 
     private fun resetEqState() {
         for (state in channelStates) state.fill(0.0)
     }
 
-    private fun rebuildCoefficients() {
+    private fun targetCoeffs(eqActive: Boolean, gains: List<Double>): Array<BiquadCoeffs> {
         val fs = sampleRate.toDouble()
-        for (band in 0 until EQ_BAND_COUNT) {
-            coeffs[band] = if (!eqActive || fs <= 0.0) {
+        return Array(EQ_BAND_COUNT) { band ->
+            if (!eqActive || fs <= 0.0) {
                 IDENTITY_EQ
             } else {
                 IDENTITY_EQ.peaking(
                     fs,
                     EQ_FREQUENCIES_HZ[band],
-                    clampEqGain(settings.eqGainsDb[band]),
+                    clampEqGain(gains.getOrElse(band) { 0.0 }),
                     EQ_Q,
                 )
+            }
+        }
+    }
+
+    private fun rampSamples(): Int = maxOf(1, (sampleRate * PARAMETER_RAMP_MS / 1000.0).toInt())
+
+    private fun startCoeffRamp(targets: Array<BiquadCoeffs>) {
+        for (band in 0 until EQ_BAND_COUNT) {
+            coeffsFrom[band] = coeffsCurrent[band]
+            coeffsTo[band] = targets[band]
+        }
+        coeffRampPos = 0
+        coeffRampTotal = rampSamples()
+    }
+
+    private fun startLoudnessRamp(to: Double) {
+        loudnessMixFrom = loudnessMix
+        loudnessMixTo = to
+        loudnessRampPos = 0
+        loudnessRampTotal = rampSamples()
+    }
+
+    private fun coeffRampActive(): Boolean = coeffRampPos < coeffRampTotal
+
+    private fun advanceRamps() {
+        if (coeffRampPos < coeffRampTotal) {
+            coeffRampPos += 1
+            val t = coeffRampPos.toDouble() / coeffRampTotal.toDouble()
+            for (band in 0 until EQ_BAND_COUNT) {
+                val from = coeffsFrom[band]
+                val to = coeffsTo[band]
+                coeffsCurrent[band] = if (t >= 1.0) {
+                    to
+                } else {
+                    BiquadCoeffs(
+                        b0 = from.b0 + (to.b0 - from.b0) * t,
+                        b1 = from.b1 + (to.b1 - from.b1) * t,
+                        b2 = from.b2 + (to.b2 - from.b2) * t,
+                        a1 = from.a1 + (to.a1 - from.a1) * t,
+                        a2 = from.a2 + (to.a2 - from.a2) * t,
+                    )
+                }
+            }
+            if (coeffRampPos >= coeffRampTotal && !eqTargetActive) {
+                // Fully faded to identity: clear residual filter state.
+                resetEqState()
+            }
+        }
+        if (loudnessRampPos < loudnessRampTotal) {
+            loudnessRampPos += 1
+            val t = loudnessRampPos.toDouble() / loudnessRampTotal.toDouble()
+            loudnessMix = if (t >= 1.0) loudnessMixTo else loudnessMixFrom + (loudnessMixTo - loudnessMixFrom) * t
+            if (loudnessRampPos >= loudnessRampTotal && !loudnessTarget) {
+                loudnessMix = 0.0
+                envelope = 0.0
             }
         }
     }
@@ -170,13 +307,28 @@ class DspProcessor(sampleRate: Int, settings: DspSettings) {
     /**
      * Processes one interleaved frame in place.
      *
-     * When both EQ and loudness are bypassed this returns immediately, which
-     * preserves every input sample bit-for-bit.
+     * When both EQ and loudness are disabled and every transition has settled,
+     * this returns immediately and leaves every input sample bit-for-bit
+     * unchanged.
      */
     fun processFrame(frame: FloatArray) {
-        if (frame.isEmpty() || (!eqActive && !loudnessActive)) return
+        if (frame.isEmpty()) return
+        if (hardBypass) {
+            if (isBypassing()) return
+            hardBypass = false
+        }
+        if (isBypassing()) {
+            hardBypass = true
+            resetEqState()
+            envelope = 0.0
+            return
+        }
 
-        if (eqActive) {
+        advanceRamps()
+        val eqProcessing = eqTargetActive || coeffRampActive()
+        val loudnessProcessing = loudnessTarget || loudnessMix > 0.0
+
+        if (eqProcessing) {
             if (channelStates.size < frame.size) {
                 while (channelStates.size < frame.size) {
                     channelStates.add(DoubleArray(EQ_BAND_COUNT * 2))
@@ -188,7 +340,7 @@ class DspProcessor(sampleRate: Int, settings: DspSettings) {
                 var value = if (sample.isFinite()) sample.toDouble() else 0.0
                 val state = channelStates[channel]
                 for (band in 0 until EQ_BAND_COUNT) {
-                    val c = coeffs[band]
+                    val c = coeffsCurrent[band]
                     // Direct Form II Transposed.
                     val y = c.b0 * value + state[band * 2]
                     state[band * 2] = c.b1 * value - c.a1 * y + state[band * 2 + 1]
@@ -205,7 +357,7 @@ class DspProcessor(sampleRate: Int, settings: DspSettings) {
             if (nonFinite) resetEqState()
         }
 
-        if (loudnessActive) {
+        if (loudnessProcessing) {
             var peak = 0.0
             for (sample in frame) {
                 val magnitude = abs(sample.toDouble())
@@ -220,18 +372,28 @@ class DspProcessor(sampleRate: Int, settings: DspSettings) {
                 1.0
             }
             val limit = LOUDNESS_LIMIT.toDouble()
+            val mix = loudnessMix.coerceIn(0.0, 1.0)
             for (channel in frame.indices) {
-                val value = frame[channel].toDouble() * gain
+                val raw = frame[channel]
+                val dry = if (raw.isFinite()) raw.toDouble() else 0.0
+                val value = dry * gain
                 val limited = if (value.isFinite()) value.coerceIn(-limit, limit) else 0.0
-                frame[channel] = limited.toFloat()
+                val mixed = if (mix >= 1.0) limited else dry + (limited - dry) * mix
+                frame[channel] = mixed.toFloat()
             }
+        }
+
+        if (isBypassing()) {
+            hardBypass = true
+            resetEqState()
+            envelope = 0.0
         }
     }
 
     /** Processes interleaved samples in place. */
     fun processInterleavedInPlace(samples: FloatArray, channels: Int) {
         if (channels <= 0) return
-        if (!eqActive && !loudnessActive) return
+        if (!eqTargetActive && !loudnessTarget && isBypassing()) return
         if (scratch.size != channels) scratch = FloatArray(channels)
         var i = 0
         while (i < samples.size) {

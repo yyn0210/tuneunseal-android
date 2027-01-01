@@ -71,6 +71,23 @@ class SpectrumFeedTest {
     }
 
     @Test
+    fun batchPush_matchesPerFramePushAndSupportsWrapAround() {
+        val samples = sine(44_100, 1_000.0, FFT_SIZE * 3)
+        val batched = SpectrumFeed()
+        batched.configure(44_100, 1)
+        batched.pushMonoBatch(samples, samples.size)
+
+        val perFrame = SpectrumFeed()
+        perFrame.configure(44_100, 1)
+        pushSamples(perFrame, samples)
+
+        assertArrayEquals(perFrame.snapshot(playing = true), batched.snapshot(playing = true), 0.0f)
+        assertTrue(batched.snapshot(playing = true).any { it > 0.5f })
+        batched.clear()
+        assertArrayEquals(FloatArray(SPECTRUM_BANDS), batched.snapshot(playing = true), 0.0f)
+    }
+
+    @Test
     fun reconfigure_clearsHistoryAndUpdatesSampleRate() {
         val feed = SpectrumFeed()
         feed.configure(48_000, 2)

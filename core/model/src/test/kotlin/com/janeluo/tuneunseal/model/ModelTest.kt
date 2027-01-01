@@ -256,19 +256,29 @@ class ModelTest {
             loudnessEnabled = true,
         )
         val sanitized = dsp.sanitized()
-        assertEquals("flat", sanitized.eqPreset)
+        // Preset is recomputed from the sanitized gains; these gains match no
+        // built-in preset, so the stale "unknown" id becomes "custom".
+        assertEquals("custom", sanitized.eqPreset)
         assertEquals(10, sanitized.eqGainsDb.size)
         assertEquals(12.0, sanitized.eqGainsDb[0], 0.0)
         assertEquals(-12.0, sanitized.eqGainsDb[1], 0.0)
         assertEquals(0.0, sanitized.eqGainsDb[2], 0.0)
         assertTrue(sanitized.eqEffective())
 
+        // A mismatched built-in preset id is corrected from the gains:
+        // flat gains -> flat; rock gains with a stale flat id -> rock.
+        assertEquals("flat", DspSettings(eqPreset = "rock").sanitized().eqPreset)
+        val rock = eqPreset("rock")!!.gainsDb
+        assertEquals("rock", DspSettings(eqPreset = "flat", eqGainsDb = rock).sanitized().eqPreset)
+        assertEquals("rock", DspSettings(eqPreset = "rock", eqGainsDb = rock).sanitized().eqPreset)
+        assertEquals("flat", DspSettings(eqPreset = "flat").sanitized().eqPreset)
+
         val flat = DspSettings(eqGainsDb = List(10) { 0.0 })
         assertFalse(flat.eqEffective())
         assertFalse(flat.copy(eqEnabled = false, eqGainsDb = List(10) { 1.0 }).eqEffective())
 
         val applied = Settings().applyDsp(dsp)
-        assertEquals("flat", applied.eqPreset)
+        assertEquals("custom", applied.eqPreset)
         assertEquals(12.0, applied.eqGainsDb[0], 0.0)
         assertTrue(applied.loudnessEnabled)
         assertEquals(Settings().dsp(), Settings().applyDsp(Settings().dsp()).dsp())

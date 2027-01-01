@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +91,12 @@ import com.janeluo.tuneunseal.model.playbackSpeedLabel
 import com.janeluo.tuneunseal.playback.dsp.SPECTRUM_BANDS
 import com.janeluo.tuneunseal.playback.PlaybackInterruption
 import com.janeluo.tuneunseal.playback.PlaybackSnapshot
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /** Full-screen player page; driven entirely by [PlaybackSnapshot] and callbacks. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -114,7 +121,8 @@ fun PlayerScreen(
     onSetSleepMinutes: (Int) -> Unit,
     onSetSleepAfterCurrent: () -> Unit,
     onClearSleepTimer: () -> Unit,
-    spectrum: FloatArray = FloatArray(SPECTRUM_BANDS),
+    spectrumFlow: StateFlow<FloatArray> = MutableStateFlow(FloatArray(SPECTRUM_BANDS)),
+    onSpectrumVisibilityChanged: (Boolean) -> Unit = {},
     onOpenLyrics: () -> Unit,
     onOpenEqualizer: () -> Unit,
 ) {
@@ -122,6 +130,27 @@ fun PlayerScreen(
     var showSpeedSheet by rememberSaveable { mutableStateOf(false) }
     var showSleepSheet by rememberSaveable { mutableStateOf(false) }
     val reduceMotion = LocalReduceMotion.current
+    val spectrum by spectrumFlow.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> onSpectrumVisibilityChanged(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> onSpectrumVisibilityChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onSpectrumVisibilityChanged(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onSpectrumVisibilityChanged(false)
+        }
+    }
+    val lyricsEntryCd = stringResource(R.string.player_lyrics_entry)
+    val equalizerEntryCd = stringResource(R.string.player_equalizer_entry)
 
     Scaffold(
         topBar = {
@@ -466,7 +495,9 @@ fun PlayerScreen(
                                     }
                                     OutlinedButton(
                                         onClick = onOpenLyrics,
-                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .semantics { contentDescription = lyricsEntryCd },
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Lyrics,
@@ -474,11 +505,13 @@ fun PlayerScreen(
                                             modifier = Modifier.size(20.dp),
                                         )
                                         Spacer(Modifier.width(6.dp))
-                                        Text(stringResource(R.string.player_lyrics_entry))
+                                        Text(lyricsEntryCd)
                                     }
                                     OutlinedButton(
                                         onClick = onOpenEqualizer,
-                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .semantics { contentDescription = equalizerEntryCd },
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Equalizer,
@@ -486,7 +519,7 @@ fun PlayerScreen(
                                             modifier = Modifier.size(20.dp),
                                         )
                                         Spacer(Modifier.width(6.dp))
-                                        Text(stringResource(R.string.player_equalizer_entry))
+                                        Text(equalizerEntryCd)
                                     }
                                 }
                                 SpectrumPanel(spectrum = spectrum)

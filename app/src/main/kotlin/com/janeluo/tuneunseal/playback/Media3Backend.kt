@@ -149,11 +149,14 @@ class Media3Backend(
         dspProcessor.setDspSettings(settings)
     }
 
-    /** Current 32-band spectrum snapshot; all zeros while not playing. */
-    fun spectrumSnapshot(): FloatArray {
-        val playing = player?.isPlaying == true
-        return dspProcessor.spectrumFeed.snapshot(playing)
-    }
+    /**
+     * Current 32-band spectrum snapshot; all zeros while not playing.
+     * [playing] must be read on the main thread by the caller; the FFT itself
+     * only touches the thread-safe [dspProcessor] spectrum ring and can run on
+     * a background dispatcher.
+     */
+    fun spectrumSnapshot(playing: Boolean): FloatArray =
+        dspProcessor.spectrumFeed.snapshot(playing)
 
     /** Clears the spectrum history immediately (pause/stop/skip). */
     fun clearSpectrum() {

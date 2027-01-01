@@ -99,7 +99,7 @@ class PlaybackController private constructor(
     private val _lyricOffsets = MutableStateFlow<Map<String, Long>>(emptyMap())
     val lyricOffsets: StateFlow<Map<String, Long>> = _lyricOffsets.asStateFlow()
 
-    /** 32-band post-DSP spectrum snapshot, updated at ~30 fps while playing. */
+    /** 32-band post-DSP spectrum snapshot, updated at ~30 fps while the player UI is visible and playing. */
     private val _spectrum = MutableStateFlow(FloatArray(SPECTRUM_BANDS))
     val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
 
@@ -125,6 +125,8 @@ class PlaybackController private constructor(
     private var tickJob: Job? = null
     private var sessionRetryJob: Job? = null
     private var spectrumJob: Job? = null
+    /** True only while the player page is visible/resumed and collecting the spectrum. */
+    private var spectrumConsumerActive = false
     private var dspUserAdjusted = false
     private var lyricOffsetsAdjusted = false
     private var serviceAttached = false
@@ -284,6 +286,9 @@ class PlaybackController private constructor(
         sessionRetryJob = null
         spectrumJob?.cancel()
         spectrumJob = null
+        spectrumConsumerActive = false
+        backend.clearSpectrum()
+        publishSpectrum(FloatArray(SPECTRUM_BANDS))
         // Capture the final immutable session, serialize it behind queued
         // writes on the IO executor and await its completion with a short
         // bounded timeout (the write continues on IO if it overruns) before
@@ -340,12 +345,24 @@ class PlaybackController private constructor(
     }
 
     /**
-     * Keeps the ~30 fps spectrum job aligned with the playback state. While
-     * paused/stopped the job is cancelled, the ring buffer cleared and the
+     * Enables/disables the spectrum poll loop from the player page lifecycle.
+     * The loop only runs while the player UI is visible AND playback is
+     * active; the FFT itself runs off the main thread with reused buffers.
+     */
+    fun setSpectrumConsumerActive(active: Boolean) = runOnMain {
+        if (spectrumConsumerActive == active) return@runOnMain
+        spectrumConsumerActive = active
+        syncSpectrumLoop()
+    }
+
+    /**
+     * Keeps the ~30 fps spectrum job aligned with the playback state and the
+     * player UI visibility. While paused/stopped or while no UI is collecting
+     * the spectrum, the job is cancelled, the ring buffer cleared and the
      * published snapshot reset to all zeros.
      */
     private fun syncSpectrumLoop() {
-        if (!engine.snapshot().isPlaying) {
+        if (!spectrumConsumerActive || !engine.snapshot().isPlaying) {
             spectrumJob?.cancel()
             spectrumJob = null
             backend.clearSpectrum()
@@ -355,8 +372,13 @@ class PlaybackController private constructor(
         if (spectrumJob?.isActive == true) return
         spectrumJob = scope.launch {
             while (isActive) {
-                if (!engine.snapshot().isPlaying) break
-                publishSpectrum(backend.spectrumSnapshot())
+                if (!spectrumConsumerActive || !engine.snapshot().isPlaying) break
+                val playing = engine.snapshot().isPlaying
+                val levels = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    backend.spectrumSnapshot(playing)
+                }
+                if (!spectrumConsumerActive || !engine.snapshot().isPlaying) break
+                publishSpectrum(levels)
                 delay(SPECTRUM_FRAME_MS)
             }
             spectrumJob = null

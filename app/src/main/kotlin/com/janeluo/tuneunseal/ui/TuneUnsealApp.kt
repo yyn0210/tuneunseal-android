@@ -50,13 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -168,7 +168,6 @@ fun TuneUnsealApp(
     val scope = rememberCoroutineScope()
 
     val playback = state.playback
-    val spectrum by viewModel.spectrum.collectAsStateWithLifecycle()
 
     // Notification permission: requested once on the first user play attempt,
     // never blocking playback. Status refreshes on resume (returning from
@@ -666,7 +665,6 @@ fun TuneUnsealApp(
                             },
                             onClearCache = { viewModel.clearCache() },
                             clearingCache = state.clearingCache,
-                            spectrum = spectrum,
                         )
                         if (state.importingM3u) {
                             Surface(
@@ -796,7 +794,6 @@ private fun AppNavHost(
     onOpenNotificationSettings: () -> Unit,
     onClearCache: () -> Unit,
     clearingCache: Boolean,
-    spectrum: FloatArray,
 ) {
     val back: () -> Unit = {
         if (!navController.popBackStack()) {
@@ -1137,7 +1134,8 @@ private fun AppNavHost(
                 onSetSleepMinutes = onSetSleepMinutes,
                 onSetSleepAfterCurrent = onSetSleepAfterCurrent,
                 onClearSleepTimer = onClearSleepTimer,
-                spectrum = spectrum,
+                spectrumFlow = viewModel.spectrum,
+                onSpectrumVisibilityChanged = viewModel::setSpectrumConsumerActive,
                 onOpenLyrics = {
                     navController.navigate(Routes.LYRICS) { launchSingleTop = true }
                 },

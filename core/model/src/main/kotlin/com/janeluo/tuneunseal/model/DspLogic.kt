@@ -75,10 +75,14 @@ fun formatEqGainDb(gainDb: Double): String {
     return sign + String.format(Locale.ROOT, "%.1f", safe)
 }
 
-/** One-line preset/status summary for the equalizer entry row. */
-fun DspSettings.presetSummaryLabel(presetLabel: String): String = when {
-    !eqEnabled -> "off"
-    eqPreset == CUSTOM_EQ_PRESET -> CUSTOM_EQ_PRESET
-    eqPreset == "flat" -> "flat"
-    else -> presetLabel
+/**
+ * Preset id derived from the gain table: the matching built-in preset id, or
+ * [CUSTOM_EQ_PRESET] when the ten gains do not match any built-in preset.
+ */
+internal fun eqPresetIdForGains(gains: List<Double>): String {
+    val normalized = normalizeEqGains(gains)
+    val matching = EQ_PRESETS.firstOrNull { preset ->
+        preset.gainsDb.indices.all { i -> abs(preset.gainsDb[i] - normalized[i]) < 1.0e-9 }
+    }
+    return matching?.id ?: CUSTOM_EQ_PRESET
 }
