@@ -804,6 +804,37 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun apply_persisted_preferences_does_not_overwrite_settings_changed_during_startup() {
+        val fake = FakePlaybackBackend(10_000L)
+        val engine = engine(fake, PlayMode.SEQUENTIAL)
+
+        // User interacts while the asynchronous startup load is in flight.
+        engine.setMode(PlayMode.REPEAT_ONE)
+        engine.setSpeed(1.25)
+        engine.setVolume(0.4f)
+        // muted was not changed by the user and is still applied.
+
+        engine.applyPersistedPreferences(
+            Settings(
+                volume = 0.25,
+                muted = true,
+                playMode = PlayMode.SHUFFLE,
+                playbackSpeed = 1.5,
+            ),
+            historyTop = null,
+        )
+
+        val snapshot = engine.snapshot()
+        assertEquals(PlayMode.REPEAT_ONE, snapshot.mode)
+        assertEquals(1.25, snapshot.speed, 0.0)
+        assertEquals(1.25, fake.speed, 0.0)
+        assertEquals(0.4f, snapshot.volume, 0.0001f)
+        assertTrue(snapshot.muted)
+        // Persisted mute applied on top of the user volume -> output silent.
+        assertEquals(0f, fake.volume, 0.0001f)
+    }
+
+    @Test
     fun apply_persisted_preferences_applies_history_top_only_before_history_is_touched() {
         val fake = FakePlaybackBackend(10_000L)
         var attempts = 0

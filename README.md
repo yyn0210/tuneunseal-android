@@ -75,10 +75,11 @@ legal/final acceptance (M7) are not implemented yet.
   error card and no FFmpeg extension added (human decision pending). Full matrix and other Android
   differences: [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
   [`docs/m2-design-spec.md`](docs/m2-design-spec.md)
-- **Tests and checks**: 339 JVM unit tests across all modules (core:model 37, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 63, core:plugin-host 12, app 52); debug APK,
-  Android Lint (0 errors, 17 warnings: 7 dependency/plugin-version notices + 10 code/manifest
-  warnings), CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (208 files) and
+- **Tests and checks**: 344 JVM unit tests across all modules (core:model 37, core:store 68,
+  core:library 86, core:designsystem 21, core:playback 64, core:plugin-host 12, app 56); debug APK,
+  Android Lint (0 errors; all modules 49 warnings: :app 17 = 7 dependency/plugin-version notices + 10
+  code/manifest warnings, core:designsystem 31, feature:settings 1; version notices vary with the build
+  environment), CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (209 files) and
   scanner regression tests pass locally. Emulator verification for M2 (D1 navigation, tag metadata refresh,
   notification/lock-screen, media keys, D4 matrix) uses an isolated dedicated test AVD; evidence is
   attached to the internal validation record, not committed here
@@ -138,8 +139,8 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 339 total)
-./gradlew lintDebug                   # Android Lint (all modules; 0 errors; :app report 17 warnings)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 344 total)
+./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 49 warnings = :app 17, core:designsystem 31, feature:settings 1)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
 ./gradlew clean assembleDebug testDebugUnitTest lintDebug sbom
@@ -214,21 +215,27 @@ no serialization compiler plugin).
   `MISSING_SOURCE` / `PERMISSION_DENIED` with cause-chain fallbacks. The engine hands over immutable
   `SessionState` snapshots and receives completion callbacks on main; at most one write is in flight
   with one coalesced follow-up, failed writes keep the session dirty and retry after a 1 s throttle
-  (including a one-shot retry while paused, when the tick loop is not running), and history failures
+  (including a paused retry job that re-arms after each tick while a retry is still pending, when the
+  tick loop is not running), and history failures
   never change playback state. Service destroy serializes the final snapshot behind queued writes and
   awaits completion (bounded 0.5 s; an overrun continues on IO) before releasing the backend.
 - **Startup restore**: the controller creates a default engine immediately, then loads settings, the
   sanitized session (source probes on IO) and history top asynchronously. If no user/system
   interaction happened meanwhile, the loaded state is applied on the main thread; if an interaction
-  already happened, only persisted settings and (while history is untouched) history top are applied
-  to the live engine, so a stale session restore never clobbers fresh state and preferences are not
-  lost. Restore never starts playback.
+  already happened, only persisted preferences the user has not already changed during startup (plus
+  history top while history is untouched) are applied to the live engine, so a stale session restore
+  never clobbers fresh state, user changes made during the startup window are not overwritten, and
+  untouched preferences are not lost. Restore never starts playback.
 - **Session gate**: `PlaybackService` remains exported for system media controllers; `onGetSession`
-  never trusts the client-reported `packageName` and authorizes by kernel-supplied `ControllerInfo.uid`:
-  it allows this app's uid, Media3-trusted controllers, and uids that `PackageManager.getPackagesForUid`
-  authoritatively maps to this app's package or to a system media-controller package (`android`,
-  `com.android.systemui`, `com.android.bluetooth`); unknown uids or lookup failures fail closed, so a
-  third-party app spoofing `packageName="com.android.systemui"` is rejected.
+  authorizes only by the kernel-supplied `ControllerInfo.uid` (from `Binder.getCallingUid()`):
+  callers under this app's own uid are allowed, otherwise `PackageManager.getPackagesForUid(callerUid)`
+  must authoritatively map to this app's package (shared uid) or to a system media-controller package
+  (`android`, `com.android.systemui`, `com.android.bluetooth`). Neither the client-reported
+  `packageName` nor `ControllerInfo.isTrusted` is an authorization input: Media3 1.8.0 computes
+  `isTrusted` through `MediaSessionManager.isTrustedForMediaControl`, whose enabled
+  notification-listener branch compares only the client-reported package name against
+  `enabled_notification_listeners` without checking the uid, so it can be obtained by a third-party
+  app. Unknown/invalid uids, null/empty package lists or lookup failures fail closed.
 - **Evidence boundaries**: D4's measured matrix and M2 differences are recorded in
   [`docs/parity-differences.md`](docs/parity-differences.md); raw emulator files (screenshots,
   UI hierarchy dumps, `dumpsys` outputs, AVD properties, crash log) are attached to the internal

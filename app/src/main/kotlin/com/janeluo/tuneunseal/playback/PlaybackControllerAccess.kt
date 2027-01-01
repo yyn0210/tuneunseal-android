@@ -6,12 +6,21 @@ package com.janeluo.tuneunseal.playback
  * Bluetooth media buttons, framework `android`) can connect; arbitrary
  * third-party apps are rejected.
  *
- * Security: the client-reported `ControllerInfo.packageName` is attacker
- * controlled (Media3 builds it from the client's `ConnectionRequest` Bundle),
- * so it is never used as an authorization input. The gate relies on the
- * kernel-supplied caller uid ([androidx.media3.session.MediaSession.ControllerInfo.getUid],
- * sourced from `Binder.getCallingUid()`):
- * - Media3-trusted controllers are allowed;
+ * Security: neither the client-reported `ControllerInfo.packageName` (Media3
+ * builds it from the client's `ConnectionRequest` Bundle) nor
+ * `ControllerInfo.isTrusted` is an authorization input:
+ * - `packageName` is attacker controlled;
+ * - Media3 1.8.0 computes `isTrusted` through
+ *   `MediaSessionManager.isTrustedForMediaControl`, whose
+ *   `isEnabledNotificationListener` branch compares the *client-reported*
+ *   package name against `Settings.Secure.enabled_notification_listeners`
+ *   without checking the caller uid. A third-party app that is (or claims to
+ *   be) an enabled notification listener package could therefore obtain
+ *   `isTrusted == true` while running under its own non-system uid.
+ *
+ * The gate relies only on the kernel-supplied caller uid
+ * ([androidx.media3.session.MediaSession.ControllerInfo.getUid], sourced from
+ * `Binder.getCallingUid()`):
  * - callers running under this app's own uid are allowed;
  * - otherwise [android.content.pm.PackageManager.getPackagesForUid] must
  *   authoritatively attribute this app's package (shared-uid process) or a
@@ -27,6 +36,13 @@ internal object PlaybackControllerAccess {
         "com.android.bluetooth",
     )
 
+    /**
+     * [trusted] is accepted for source compatibility with the Media3 callback
+     * site and for explicit regression tests, but it is deliberately ignored:
+     * it is not a kernel-trusted signal (see the class KDoc). Only the caller
+     * uid and the authoritative PackageManager package list can allow access.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun isAllowed(
         callerUid: Int,
         trusted: Boolean,
@@ -34,7 +50,6 @@ internal object PlaybackControllerAccess {
         packagesForUid: (Int) -> Array<String>?,
         ownPackage: String,
     ): Boolean {
-        if (trusted) return true
         if (callerUid == ownUid) return true
         val packages = try {
             packagesForUid(callerUid)?.toSet().orEmpty()

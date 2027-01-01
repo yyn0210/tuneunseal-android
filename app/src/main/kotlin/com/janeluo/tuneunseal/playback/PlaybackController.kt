@@ -343,20 +343,37 @@ class PlaybackController private constructor(
 
     /**
      * Paused session writes fail without the tick loop running (it only runs
-     * while playing or counting down a sleep timer), so schedule a one-shot
-     * tick at the engine's retry deadline. Failures of that retry arrive via
-     * the session-writer callback and reschedule; success clears the pending
-     * retry in the engine and no further job is scheduled.
+     * while playing or counting down a sleep timer), so schedule a tick at the
+     * engine's retry deadline. After each tick the pending retry is checked
+     * again and the job re-arms, so a tick that fires early (or a synchronous
+     * failure callback delivered while this job is still active) cannot leave
+     * a dirty session without a scheduled retry. Success clears the pending
+     * retry in the engine and the job ends; asynchronous failure callbacks
+     * also call back into [schedulePausedSessionRetry].
      */
     private fun schedulePausedSessionRetry() {
         val snap = engine.snapshot()
-        if (snap.isPlaying || snap.sleepRemainingMs != null) return
-        val delayMs = engine.sessionRetryDelayMs() ?: return
+        val delayMs = pausedSessionRetryDelayMs(
+            isPlaying = snap.isPlaying,
+            sleepRemainingMs = snap.sleepRemainingMs,
+            retryDelayMs = engine.sessionRetryDelayMs(),
+        ) ?: return
         if (sessionRetryJob?.isActive == true) return
         sessionRetryJob = scope.launch {
-            if (delayMs > 0L) delay(delayMs)
-            engine.tick()
-            publishSnapshot()
+            var nextDelay = delayMs
+            while (isActive) {
+                if (nextDelay > 0L) delay(nextDelay)
+                engine.tick()
+                syncFocusWithState()
+                publishSnapshot()
+                val after = engine.snapshot()
+                val rearm = pausedSessionRetryDelayMs(
+                    isPlaying = after.isPlaying,
+                    sleepRemainingMs = after.sleepRemainingMs,
+                    retryDelayMs = engine.sessionRetryDelayMs(),
+                ) ?: break
+                nextDelay = rearm
+            }
         }
     }
 
@@ -830,3 +847,15 @@ object PlaybackControllerHolder {
         }
     }
 }
+
+/**
+ * Delay until the next paused session-write retry should run, or null when no
+ * retry is needed (playing, sleep countdown active, or no pending retry).
+ * Extracted so the re-arm decision after each paused [PlaybackEngine.tick] is
+ * unit tested without Android scheduler dependencies.
+ */
+internal fun pausedSessionRetryDelayMs(
+    isPlaying: Boolean,
+    sleepRemainingMs: Long?,
+    retryDelayMs: Long?,
+): Long? = if (isPlaying || sleepRemainingMs != null) null else retryDelayMs

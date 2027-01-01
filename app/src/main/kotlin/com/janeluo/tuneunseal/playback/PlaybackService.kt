@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Process
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -59,9 +60,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        // Never trust controllerInfo.packageName: Media3 copies it from the
-        // client ConnectionRequest without verifying it against the calling
-        // uid. Identity is checked through the kernel-supplied uid.
+        // Never trust controllerInfo.packageName (client ConnectionRequest
+        // data) nor controllerInfo.isTrusted (Media3 1.8.0 derives it through
+        // MediaSessionManager.isTrustedForMediaControl, whose enabled
+        // notification-listener branch compares only the client-reported
+        // package name). Identity is checked through the kernel-supplied uid
+        // and PackageManager's authoritative packages-for-uid mapping.
         val allowed = PlaybackControllerAccess.isAllowed(
             callerUid = controllerInfo.uid,
             trusted = controllerInfo.isTrusted,
@@ -69,7 +73,14 @@ class PlaybackService : MediaSessionService() {
             packagesForUid = { uid -> packageManager.getPackagesForUid(uid) },
             ownPackage = packageName,
         )
-        return if (allowed) mediaSession else null
+        if (!allowed) {
+            Log.w(
+                TAG,
+                "Rejected media session controller: uid=${controllerInfo.uid} trusted=${controllerInfo.isTrusted}",
+            )
+            return null
+        }
+        return mediaSession
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -154,6 +165,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val ACTION_START_PLAYBACK = "com.janeluo.tuneunseal.action.START_PLAYBACK"
         private const val SESSION_ID = "TuneUnseal"
+        private const val TAG = "PlaybackService"
 
         /** Starts (or foreground-promotes) the service when playback is ongoing. */
         fun start(context: Context) {

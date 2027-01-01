@@ -106,6 +106,14 @@ class PlaybackEngine(
     private var muted = false
     private var ducked = false
     private var speed = 1.0
+
+    // Tracks preference changes made through the public setters (user actions
+    // or restored startup values) so a late startup load never overwrites a
+    // preference the user changed while startup IO was still in flight.
+    private var modeAdjusted = false
+    private var volumeAdjusted = false
+    private var mutedAdjusted = false
+    private var speedAdjusted = false
     private var lastError: PlaybackError? = null
     private var interruption: PlaybackInterruption? = null
 
@@ -237,15 +245,17 @@ class PlaybackEngine(
      * history yet; once the user has played something, the fresh history wins.
      */
     fun applyPersistedPreferences(settings: Settings, historyTop: String?) {
-        queue.setMode(settings.playMode)
-        volume = if (settings.volume.isFinite()) {
-            settings.volume.toFloat().coerceIn(0f, 1f)
-        } else {
-            DEFAULT_VOLUME.toFloat()
+        if (!modeAdjusted) queue.setMode(settings.playMode)
+        if (!volumeAdjusted) {
+            volume = if (settings.volume.isFinite()) {
+                settings.volume.toFloat().coerceIn(0f, 1f)
+            } else {
+                DEFAULT_VOLUME.toFloat()
+            }
         }
-        muted = settings.muted
-        backend.setVolume(effectiveVolume())
-        setSpeed(settings.playbackSpeed)
+        if (!mutedAdjusted) muted = settings.muted
+        if (!volumeAdjusted || !mutedAdjusted) backend.setVolume(effectiveVolume())
+        if (!speedAdjusted) applySpeed(settings.playbackSpeed, markAdjusted = false)
         if (!historyTouched && historyTop != null) {
             lastHistoryTop = historyTop
         }
@@ -436,11 +446,13 @@ class PlaybackEngine(
 
     /** Changes the volume (clamped to 0..=1); muted output stays silent. */
     fun setVolume(volume: Float) {
+        volumeAdjusted = true
         this.volume = if (volume.isFinite()) volume.coerceIn(0f, 1f) else 1f
         backend.setVolume(effectiveVolume())
     }
 
     fun setMuted(muted: Boolean) {
+        mutedAdjusted = true
         this.muted = muted
         backend.setVolume(effectiveVolume())
     }
@@ -467,12 +479,18 @@ class PlaybackEngine(
 
     /** Switches the play mode without changing the queue. */
     fun setMode(mode: PlayMode) {
+        modeAdjusted = true
         queue.setMode(mode)
     }
 
     /** Changes speed without reloading or resetting the stream (sanitized to presets). */
     fun setSpeed(speed: Double) {
+        applySpeed(speed, markAdjusted = true)
+    }
+
+    private fun applySpeed(speed: Double, markAdjusted: Boolean) {
         val safe = sanitizePlaybackSpeed(speed)
+        if (markAdjusted) speedAdjusted = true
         this.speed = safe
         backend.setSpeed(safe)
     }
