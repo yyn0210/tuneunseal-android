@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TuneUnseal</string>
+    <string name="notification_channel_name">Playback</string>
+    <string name="notification_action_stop">Stop</string>
+    <string name="notification_unknown_title">Unknown track</string>
 </resources>

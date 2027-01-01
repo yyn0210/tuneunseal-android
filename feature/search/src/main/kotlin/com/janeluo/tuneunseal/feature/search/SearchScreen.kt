@@ -87,7 +87,8 @@ fun SearchScreen(
     onRetry: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onSelectionActiveChange: (Boolean) -> Unit,
@@ -296,6 +297,7 @@ fun SearchScreen(
                                 isSelected = { selection.isSelected(it) },
                                 pagePadding = pagePadding,
                                 gridCell = gridCell,
+                                onPlayTrack = onPlayTrack,
                                 onOpenTrack = onOpenTrack,
                                 onToggleTrack = { selection.toggle(it) },
                                 onOpenAlbum = onOpenAlbum,
@@ -319,6 +321,7 @@ fun SearchScreen(
                                     selectionActive = selection.isActive,
                                     isSelected = { selection.isSelected(it) },
                                     pagePadding = pagePadding,
+                                    onPlayTrack = onPlayTrack,
                                     onOpenTrack = onOpenTrack,
                                     onToggleTrack = { selection.toggle(it) },
                                 )
@@ -388,7 +391,8 @@ private fun TrackResultsList(
     selectionActive: Boolean,
     isSelected: (String) -> Boolean,
     pagePadding: androidx.compose.ui.unit.Dp,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onToggleTrack: (String) -> Unit,
 ) {
     LazyColumn(
@@ -407,10 +411,10 @@ private fun TrackResultsList(
                 highlight = highlight,
                 selected = if (selectionActive) isSelected(track.id) else null,
                 onClick = {
-                    if (selectionActive) onToggleTrack(track.id) else onOpenTrack(track)
+                    if (selectionActive) onToggleTrack(track.id) else onPlayTrack(tracks, track)
                 },
                 onLongClick = { onToggleTrack(track.id) },
-                onMore = if (selectionActive) null else ({ onOpenTrack(track) }),
+                onMore = if (selectionActive) null else ({ onOpenTrack(track, tracks) }),
             )
         }
     }
@@ -472,7 +476,8 @@ private fun SearchAllResults(
     isSelected: (String) -> Boolean,
     pagePadding: androidx.compose.ui.unit.Dp,
     gridCell: androidx.compose.ui.unit.Dp,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onToggleTrack: (String) -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -526,10 +531,10 @@ private fun SearchAllResults(
                     highlight = highlight,
                     selected = if (selectionActive) isSelected(track.id) else null,
                     onClick = {
-                        if (selectionActive) onToggleTrack(track.id) else onOpenTrack(track)
+                        if (selectionActive) onToggleTrack(track.id) else onPlayTrack(shownTracks, track)
                     },
                     onLongClick = { onToggleTrack(track.id) },
-                    onMore = if (selectionActive) null else ({ onOpenTrack(track) }),
+                    onMore = if (selectionActive) null else ({ onOpenTrack(track, shownTracks) }),
                 )
             }
         }

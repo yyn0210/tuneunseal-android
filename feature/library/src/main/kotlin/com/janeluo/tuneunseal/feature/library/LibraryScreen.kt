@@ -50,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
@@ -82,12 +83,14 @@ fun LibraryScreen(
     scanning: Boolean,
     onRetry: () -> Unit,
     onSearch: () -> Unit,
+    onOpenPlaylists: () -> Unit,
     onImportMusic: () -> Unit,
     onImportM3u: () -> Unit,
     onRescan: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onSelectionActiveChange: (Boolean) -> Unit,
@@ -140,6 +143,12 @@ fun LibraryScreen(
                     ),
                     title = { Text(stringResource(R.string.title_library)) },
                     actions = {
+                        IconButton(onClick = onOpenPlaylists) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = stringResource(R.string.action_open_playlists),
+                            )
+                        }
                         IconButton(onClick = onSearch) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
@@ -292,9 +301,9 @@ fun LibraryScreen(
                                     TrackRow(
                                         track = track,
                                         selected = null,
-                                        onClick = { onOpenTrack(track) },
+                                        onClick = { onPlayTrack(tracks, track) },
                                         onLongClick = { selection.toggle(track.id) },
-                                        onMore = { onOpenTrack(track) },
+                                        onMore = { onOpenTrack(track, tracks) },
                                     )
                                 }
                             }

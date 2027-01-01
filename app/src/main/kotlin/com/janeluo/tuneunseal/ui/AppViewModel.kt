@@ -28,7 +28,12 @@ import com.janeluo.tuneunseal.library.ScanIssueKind
 import com.janeluo.tuneunseal.library.ScanReport
 import com.janeluo.tuneunseal.library.TrackTagEdit
 import com.janeluo.tuneunseal.model.CoreError
+import com.janeluo.tuneunseal.model.PlayMode
 import com.janeluo.tuneunseal.model.Playlist
+import com.janeluo.tuneunseal.model.QueueItem
+import com.janeluo.tuneunseal.playback.PlaybackControllerHolder
+import com.janeluo.tuneunseal.playback.PlaybackEvent
+import com.janeluo.tuneunseal.playback.PlaybackSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +62,12 @@ data class AppUiState(
     val savingTagTrackId: String? = null,
     /** Last tag-save failure detail for the tag editor banner. */
     val tagSaveError: String? = null,
+    /** Live playback snapshot owned by the process-wide controller. */
+    val playback: PlaybackSnapshot = PlaybackSnapshot(),
+    /** Library track id -> playable queue item (raw path kept out of UI models). */
+    val queueItemsById: Map<String, QueueItem> = emptyMap(),
+    /** True while the cache clear action is running on the settings page. */
+    val clearingCache: Boolean = false,
 ) {
     /** True while any scan/import/export background task is in flight. */
     val busy: Boolean get() = scanning || importingM3u || exportingPlaylistId != null
@@ -106,6 +117,16 @@ class AppViewModel(
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
+    private val controller = PlaybackControllerHolder.get(application)
+
+    private val tagSaveCoordinator = TagSaveCoordinator(
+        editTags = { trackId, edit -> gateway.editTags(trackId, edit) },
+        refreshLibrary = { loadNow() },
+        updatePlaybackMetadata = { id, title, artist, album ->
+            controller.updateTrackMetadata(id, title, artist, album)
+        },
+    )
+
     private val _importResult = MutableStateFlow<ImportResultUi?>(null)
     val importResult: StateFlow<ImportResultUi?> = _importResult.asStateFlow()
 
@@ -118,6 +139,24 @@ class AppViewModel(
     private var retryAction: (() -> Unit)? = null
 
     init {
+        viewModelScope.launch {
+            controller.snapshot.collect { snapshot ->
+                _state.update { it.copy(playback = snapshot) }
+            }
+        }
+        viewModelScope.launch {
+            controller.events.collect { event ->
+                when (event) {
+                    PlaybackEvent.SLEEP_COUNTDOWN_EXPIRED ->
+                        emit(UiEvent.Message(DsR.string.sleep_expired))
+                    PlaybackEvent.SLEEP_AFTER_CURRENT_STOPPED ->
+                        emit(UiEvent.Message(DsR.string.sleep_after_stopped))
+                }
+            }
+        }
+        viewModelScope.launch {
+            controller.historyEvents.collect { loadNow() }
+        }
         refresh()
     }
 
@@ -167,6 +206,16 @@ class AppViewModel(
                 editability = mapEditability(snapshot.editability[track.id] ?: LibTrackEditability.EDITABLE),
             )
         }
+        val queueItems = snapshot.tracks.associate { track ->
+            track.id to QueueItem(
+                id = track.id,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                path = track.path,
+                durationMs = track.durationMs,
+            )
+        }
         _state.update {
             it.copy(
                 tracks = uiTracks,
@@ -176,7 +225,84 @@ class AppViewModel(
                 favorites = snapshot.favorites,
                 history = snapshot.history,
                 historyTimes = snapshot.historyTimes,
+                queueItemsById = queueItems,
             )
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Playback (M2)
+    // -----------------------------------------------------------------------
+
+    private fun queueItemFor(track: TrackUiModel): QueueItem? =
+        _state.value.queueItemsById[track.id]
+
+    /**
+     * Plays [source] as the queue starting at [track]. Tracks without a raw
+     * library entry (e.g. a removed row) are skipped; an empty result falls
+     * back to a single-track queue for [track] when its queue item is known.
+     */
+    fun playTrack(source: List<TrackUiModel>, track: TrackUiModel) {
+        val byId = _state.value.queueItemsById
+        val items = source.mapNotNull { byId[it.id] }
+        val startIndex = items.indexOfFirst { it.id == track.id }
+        if (startIndex >= 0) {
+            controller.playQueue(items, startIndex)
+            return
+        }
+        val single = byId[track.id] ?: return
+        controller.playQueue(listOf(single), 0)
+    }
+
+    fun playNext(track: TrackUiModel) {
+        val item = queueItemFor(track) ?: return
+        controller.playNext(item)
+    }
+
+    fun playNextItem(item: QueueItem) = controller.playNext(item)
+
+    fun appendToQueue(tracks: List<TrackUiModel>) {
+        val byId = _state.value.queueItemsById
+        val items = tracks.mapNotNull { byId[it.id] }
+        if (items.isEmpty()) return
+        controller.appendToQueue(items)
+        emit(UiEvent.Message(DsR.string.queue_added, listOf(items.size)))
+    }
+
+    fun togglePlayPause() = controller.togglePlayPause()
+    fun nextTrack() = controller.next()
+    fun previousTrack() = controller.previous()
+    fun seekTo(positionMs: Long) = controller.seek(positionMs)
+    fun jumpToQueue(index: Int) = controller.jumpTo(index)
+    fun removeFromQueue(index: Int) = controller.removeFromQueue(index)
+    fun clearQueue() = controller.clearQueue()
+    fun retryPlayback() = controller.retry()
+    fun stopPlayback() = controller.stop()
+    fun cyclePlayMode() = controller.cycleMode()
+    fun setPlayMode(mode: PlayMode) = controller.setMode(mode)
+    fun setPlaybackSpeed(speed: Double) = controller.setSpeed(speed)
+    fun setSleepTimerMinutes(minutes: Int) = controller.setSleepCountdown(minutes)
+    fun setSleepAfterCurrent() = controller.setSleepAfterCurrent()
+    fun clearSleepTimer() = controller.clearSleepTimer()
+    fun clearInterruption() = controller.clearInterruption()
+
+    /** Clears cached files only (library/playlists/history/session stay intact). */
+    fun clearCache(onResult: (removed: Int?, error: String?) -> Unit = { _, _ -> }) {
+        if (_state.value.clearingCache) return
+        _state.update { it.copy(clearingCache = true) }
+        viewModelScope.launch {
+            try {
+                val removed = gateway.clearCache()
+                _state.update { it.copy(clearingCache = false) }
+                onResult(removed, null)
+                emit(UiEvent.Message(DsR.string.settings_cache_cleared, listOf(removed)))
+            } catch (t: Throwable) {
+                t.rethrowIfCancelled()
+                val detail = readable(t)
+                _state.update { it.copy(clearingCache = false) }
+                onResult(null, detail)
+                emit(UiEvent.Message(DsR.string.settings_cache_clear_failed, listOf(detail)))
+            }
         }
     }
 
@@ -537,6 +663,7 @@ class AppViewModel(
         viewModelScope.launch {
             try {
                 gateway.clearHistory()
+                controller.onHistoryCleared()
                 loadNow()
                 emit(UiEvent.Message(DsR.string.recent_cleared))
             } catch (t: Throwable) {
@@ -593,8 +720,7 @@ class AppViewModel(
         _state.update { it.copy(savingTagTrackId = trackId, tagSaveError = null) }
         viewModelScope.launch {
             try {
-                gateway.editTags(trackId, edit)
-                loadNow()
+                tagSaveCoordinator.save(trackId, edit)
                 _state.update { it.copy(savingTagTrackId = null) }
                 onResult(TagSaveOutcome.Saved)
                 emit(UiEvent.Message(DsR.string.tag_saved))

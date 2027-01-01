@@ -310,4 +310,114 @@
     <string name="tag_source_folder_readonly">来源：%1$s · 只读</string>
     <string name="tag_meta_with_size">%1$s · %2$s · 时长 %3$s</string>
     <string name="library_scan_complete_added">已刷新本地曲库：共 %1$d 首（新增 %2$d 首），跳过 %3$d 首</string>
+
+    <!-- M2 playback shell (PRODUCT-153) -->
+    <string name="nav_settings">设置</string>
+    <string name="action_open_playlists">播放列表</string>
+    <string name="action_play">播放</string>
+    <string name="action_play_next">下一首播放</string>
+    <string name="action_remove_from_queue">从队列移除</string>
+    <string name="action_clear_queue">清空队列</string>
+    <string name="action_add_to_queue">添加曲目</string>
+    <string name="action_open_player">打开播放页</string>
+    <string name="unknown_title">未知曲目</string>
+
+    <!-- Mini player -->
+    <string name="mini_subtitle_buffering">缓冲中…</string>
+    <string name="mini_subtitle_paused">已暂停</string>
+
+    <!-- Player -->
+    <string name="player_title">正在播放</string>
+    <string name="player_empty_title">还没有正在播放的歌曲</string>
+    <string name="player_empty_desc">从本地曲库选择一首歌曲开始播放。</string>
+    <string name="player_loading_desc">正在加载曲目…</string>
+    <string name="player_play">播放</string>
+    <string name="player_pause">暂停</string>
+    <string name="player_previous">上一首</string>
+    <string name="player_next">下一首</string>
+    <string name="player_progress_cd">播放进度</string>
+    <string name="player_progress_state">%1$s / %2$s</string>
+    <string name="player_artist_album">%1$s · %2$s</string>
+    <string name="player_mode_cd">播放模式：%1$s</string>
+    <string name="player_speed_cd">播放倍速：%1$s</string>
+    <string name="player_sleep_cd_remaining">睡眠定时：剩余 %1$s</string>
+    <string name="player_sleep_cd_after_current">睡眠定时：当前曲目结束后停止</string>
+    <string name="player_queue_cd">播放队列</string>
+    <string name="player_queue_entry">队列 · %1$d</string>
+    <string name="play_mode_sequential">顺序播放</string>
+    <string name="play_mode_repeat_all">列表循环</string>
+    <string name="play_mode_repeat_one">单曲循环</string>
+    <string name="play_mode_shuffle">随机播放</string>
+    <string name="speed_sheet_title">播放倍速</string>
+    <string name="player_sleep_timer">睡眠定时</string>
+    <string name="sleep_sheet_title">睡眠定时</string>
+    <string name="sleep_sheet_remaining">剩余 %1$s</string>
+    <string name="sleep_sheet_after_current_active">当前曲目结束后停止</string>
+    <string name="sleep_option_15">15 分钟</string>
+    <string name="sleep_option_30">30 分钟</string>
+    <string name="sleep_option_60">60 分钟</string>
+    <string name="sleep_option_after_current">当前曲目播完</string>
+    <string name="sleep_option_off">关闭定时</string>
+    <string name="sleep_expired">睡眠定时已到期，播放已暂停</string>
+    <string name="sleep_after_stopped">当前曲目已结束，播放已停止</string>
+    <string name="player_error_missing_title">文件不存在</string>
+    <string name="player_error_missing_desc">音频文件已不存在，可从队列移除或返回曲库。</string>
+    <string name="player_error_unsupported_title">不支持的格式</string>
+    <string name="player_error_unsupported_desc">此设备无法播放该音频格式，可从队列移除或返回曲库。</string>
+    <string name="player_error_permission_title">权限失效</string>
+    <string name="player_error_permission_desc">该文件的访问授权已失效，请重新导入文件夹或从队列移除。</string>
+    <string name="player_error_load_title">加载失败</string>
+    <string name="player_error_load_desc">曲目加载失败，请重试。</string>
+    <string name="player_error_playback_title">播放失败</string>
+    <string name="player_error_playback_desc">该曲目播放失败，请重试或从队列移除。</string>
+    <string name="player_error_seek_title">跳转失败</string>
+    <string name="player_error_seek_desc">无法跳转到该位置，请重试。</string>
+    <string name="player_error_unknown_title">无法播放</string>
+    <string name="player_error_unknown_desc">发生未知播放错误，请重试。</string>
+    <string name="interruption_focus_loss">已因其他应用占用音频而暂停。</string>
+    <string name="interruption_focus_transient">已因其他应用暂时占用音频而暂停。</string>
+    <string name="interruption_headphones">已因耳机或蓝牙音频断开而暂停。</string>
+    <string name="interruption_focus_denied">无法获取音频焦点，未能开始播放。</string>
+
+    <!-- Queue page -->
+    <string name="queue_title">播放队列（%1$d）</string>
+    <string name="queue_current_state">正在播放</string>
+    <string name="queue_empty_title">播放队列为空</string>
+    <string name="queue_empty_desc">从本地曲库添加歌曲到播放队列。</string>
+    <string name="queue_clear_confirm_title">清空队列？</string>
+    <string name="queue_clear_confirm_desc">只清空播放队列，不会删除本地音频文件。</string>
+    <string name="queue_add_tracks_title">添加曲目到队列</string>
+    <string name="queue_added">已添加 %1$d 首曲目到队列</string>
+
+    <!-- Settings page -->
+    <string name="settings_section_playback">播放</string>
+    <string name="settings_play_mode_title">默认播放模式</string>
+    <string name="settings_play_mode_desc">立即应用于当前队列。</string>
+    <string name="settings_speed_title">播放倍速</string>
+    <string name="settings_speed_desc">同时作为当前速度并持久化保存。</string>
+    <string name="settings_queue_restore_title">启动时恢复播放队列</string>
+    <string name="settings_queue_restore_desc">应用启动时会恢复上次的播放队列与进度，并保持暂停。</string>
+    <string name="settings_section_notifications">通知与后台播放</string>
+    <string name="settings_notification_title">通知权限</string>
+    <string name="settings_notification_granted">已允许</string>
+    <string name="settings_notification_denied">未允许</string>
+    <string name="settings_notification_not_required">系统不支持（无需授权）</string>
+    <string name="settings_notification_desc">通知权限仅用于显示播放控制与锁屏信息；未允许时仍可播放，但通知栏/锁屏控制器可能不可见。</string>
+    <string name="settings_open_notification_settings">打开通知设置</string>
+    <string name="settings_fgs_title">后台播放前台服务</string>
+    <string name="settings_fgs_desc">Android 14 及以上在后台播放音乐时要求媒体播放前台服务；系统会自动管理，仅在播放期间保持活动。</string>
+    <string name="settings_section_data">本地数据</string>
+    <string name="settings_data_storage_title">数据存储位置</string>
+    <string name="settings_data_storage_value">应用私有存储</string>
+    <string name="settings_clear_cache_title">清除缓存</string>
+    <string name="settings_clear_cache_desc">仅清除缓存文件，不会删除曲库、歌单、历史与播放会话。</string>
+    <string name="settings_clear_cache_action">清除缓存</string>
+    <string name="settings_clear_cache_clearing">正在清除…</string>
+    <string name="settings_cache_cleared">已清除 %1$d 个缓存文件</string>
+    <string name="settings_cache_clear_failed">清除缓存失败：%1$s</string>
+    <string name="settings_section_about">关于</string>
+    <string name="settings_about_app_name">TuneUnseal</string>
+    <string name="settings_about_version">版本 %1$s</string>
+    <string name="settings_about_offline">所有曲库数据保存在本机，无账号、无遥测。</string>
+    <string name="settings_about_compliance">无内置音源、无账号、无遥测、无广告；在线搜索与插件将在后续里程碑由用户安装的插件驱动。</string>
 </resources>

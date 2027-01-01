@@ -1,6 +1,9 @@
 package com.janeluo.tuneunseal.ui
 
-import android.net.Uri
+import android.Manifest
+import android.content.Context
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -19,7 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +37,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,9 +50,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -60,19 +67,25 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.janeluo.tuneunseal.BuildConfig
 import com.janeluo.tuneunseal.core.designsystem.R
 import com.janeluo.tuneunseal.designsystem.component.AddToPlaylistItem
 import com.janeluo.tuneunseal.designsystem.component.AddToPlaylistSheet
 import com.janeluo.tuneunseal.designsystem.component.ImportResultSheet
 import com.janeluo.tuneunseal.designsystem.component.ImportSourceSheet
+import com.janeluo.tuneunseal.designsystem.component.MiniPlayerBar
 import com.janeluo.tuneunseal.designsystem.component.PlaylistNameDialog
 import com.janeluo.tuneunseal.designsystem.component.TrackActionSheet
 import com.janeluo.tuneunseal.designsystem.component.TrackDetailsDialog
+import com.janeluo.tuneunseal.designsystem.model.NotificationPermissionUiState
 import com.janeluo.tuneunseal.designsystem.model.TagSaveResult
 import com.janeluo.tuneunseal.designsystem.model.TrackInspectionUi
 import com.janeluo.tuneunseal.designsystem.model.TrackUiModel
 import com.janeluo.tuneunseal.designsystem.model.buildHistorySections
 import com.janeluo.tuneunseal.designsystem.model.buildPlaylistUiModels
+import com.janeluo.tuneunseal.designsystem.model.notificationPermissionState
+import com.janeluo.tuneunseal.designsystem.model.playbackProgressFraction
+import com.janeluo.tuneunseal.designsystem.model.shouldShowMiniPlayer
 import com.janeluo.tuneunseal.feature.home.HomeScreen
 import com.janeluo.tuneunseal.feature.library.AlbumDetailScreen
 import com.janeluo.tuneunseal.feature.library.ArtistDetailScreen
@@ -80,10 +93,14 @@ import com.janeluo.tuneunseal.feature.library.FavoritesScreen
 import com.janeluo.tuneunseal.feature.library.LibraryScreen
 import com.janeluo.tuneunseal.feature.library.RecentScreen
 import com.janeluo.tuneunseal.feature.library.TagEditScreen
+import com.janeluo.tuneunseal.feature.player.PlayerScreen
+import com.janeluo.tuneunseal.feature.player.QueueAddTracksScreen
+import com.janeluo.tuneunseal.feature.player.QueueScreen
 import com.janeluo.tuneunseal.feature.playlists.AddTracksScreen
 import com.janeluo.tuneunseal.feature.playlists.PlaylistDetailScreen
 import com.janeluo.tuneunseal.feature.playlists.PlaylistsScreen
 import com.janeluo.tuneunseal.feature.search.SearchScreen
+import com.janeluo.tuneunseal.feature.settings.SettingsScreen
 import com.janeluo.tuneunseal.library.SafIntents
 import com.janeluo.tuneunseal.library.TrackTagEdit
 import kotlinx.coroutines.launch
@@ -91,6 +108,10 @@ import kotlinx.coroutines.launch
 object Routes {
     const val HOME = "home"
     const val LIBRARY = "library"
+    const val SETTINGS = "settings"
+    const val PLAYER = "player"
+    const val QUEUE = "queue"
+    const val QUEUE_ADD = "queue/add-tracks"
     const val PLAYLISTS = "playlists"
     const val RECENT = "library/recent"
     const val FAVORITES = "library/favorites"
@@ -101,20 +122,25 @@ object Routes {
     const val PLAYLIST_ADD_TRACKS = "playlists/{playlistId}/add-tracks"
     const val TAG_EDIT = "track/{trackId}/edit-tags"
 
-    fun album(name: String): String = "library/album/${Uri.encode(name)}"
-    fun artist(name: String): String = "library/artist/${Uri.encode(name)}"
-    fun playlist(id: String): String = "playlists/${Uri.encode(id)}"
-    fun playlistAddTracks(id: String): String = "playlists/${Uri.encode(id)}/add-tracks"
-    fun tagEdit(id: String): String = "track/${Uri.encode(id)}/edit-tags"
+    fun album(name: String): String = "library/album/${android.net.Uri.encode(name)}"
+    fun artist(name: String): String = "library/artist/${android.net.Uri.encode(name)}"
+    fun playlist(id: String): String = "playlists/${android.net.Uri.encode(id)}"
+    fun playlistAddTracks(id: String): String = "playlists/${android.net.Uri.encode(id)}/add-tracks"
+    fun tagEdit(id: String): String = "track/${android.net.Uri.encode(id)}/edit-tags"
 }
 
+/**
+ * M2 top-level destinations: Home / Library / Settings. The five-slot target
+ * IA reserves Online Search (slot 3) and Plugins (slot 4) for M4/M5; they are
+ * intentionally not rendered until those milestones exist.
+ */
 private enum class TopDestination(val route: String, val labelRes: Int, val icon: ImageVector) {
     HOME(Routes.HOME, R.string.nav_home, Icons.Rounded.Home),
     LIBRARY(Routes.LIBRARY, R.string.nav_library, Icons.Rounded.LibraryMusic),
-    PLAYLISTS(Routes.PLAYLISTS, R.string.nav_playlists, Icons.AutoMirrored.Rounded.QueueMusic),
+    SETTINGS(Routes.SETTINGS, R.string.nav_settings, Icons.Rounded.Settings),
 }
 
-private val TOP_ROUTES = setOf(Routes.HOME, Routes.LIBRARY, Routes.PLAYLISTS)
+private val TOP_ROUTES = setOf(Routes.HOME, Routes.LIBRARY, Routes.SETTINGS)
 
 /** Keeps the ViewModel factory stable across recompositions (no new gateway per frame). */
 @Composable
@@ -127,6 +153,7 @@ private fun rememberAndroidVmFactory(): ViewModelProvider.Factory {
 fun TuneUnsealApp(
     viewModel: AppViewModel = viewModel(factory = rememberAndroidVmFactory()),
 ) {
+    val context = LocalContext.current
     val resources = LocalResources.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val importResult by viewModel.importResult.collectAsStateWithLifecycle()
@@ -135,6 +162,80 @@ fun TuneUnsealApp(
     val currentRoute = backStackEntry?.destination?.route ?: Routes.HOME
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    val playback = state.playback
+
+    // Notification permission: requested once on the first user play attempt,
+    // never blocking playback. Status refreshes on resume (returning from
+    // system settings) and after the permission dialog result.
+    val prefs = remember(context) { context.getSharedPreferences("tuneunseal_ui", Context.MODE_PRIVATE) }
+    var notificationGranted by remember { mutableStateOf(context.hasNotificationPermission()) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationGranted = granted
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationGranted = context.hasNotificationPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun ensureNotificationPermissionForPlay() {
+        val grantedNow = context.hasNotificationPermission()
+        notificationGranted = grantedNow
+        val alreadyRequested = prefs.getBoolean(NOTIFICATION_PERMISSION_REQUESTED_KEY, false)
+        if (shouldRequestNotificationPermission(Build.VERSION.SDK_INT, grantedNow, alreadyRequested)) {
+            prefs.edit().putBoolean(NOTIFICATION_PERMISSION_REQUESTED_KEY, true).apply()
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Notification permission is requested at most once per install. Mark
+    // the prompt as handled once the permission is granted (e.g. via system
+    // settings) so a later play never triggers a second prompt.
+    LaunchedEffect(notificationGranted) {
+        if (Build.VERSION.SDK_INT >= 33 && notificationGranted) {
+            prefs.edit().putBoolean(NOTIFICATION_PERMISSION_REQUESTED_KEY, true).apply()
+        }
+    }
+
+    fun playTracks(source: List<TrackUiModel>, track: TrackUiModel) {
+        ensureNotificationPermissionForPlay()
+        viewModel.playTrack(source, track)
+    }
+
+    fun togglePlayPause() {
+        ensureNotificationPermissionForPlay()
+        viewModel.togglePlayPause()
+    }
+
+    fun nextTrack() {
+        ensureNotificationPermissionForPlay()
+        viewModel.nextTrack()
+    }
+
+    fun previousTrack() {
+        ensureNotificationPermissionForPlay()
+        viewModel.previousTrack()
+    }
+
+    fun jumpQueue(index: Int) {
+        ensureNotificationPermissionForPlay()
+        viewModel.jumpToQueue(index)
+    }
+
+    fun retryPlayback() {
+        ensureNotificationPermissionForPlay()
+        viewModel.retryPlayback()
+    }
 
     // One saver-friendly object pairs the track id with its playlist context,
     // so recreation restores both together (never a stale playlist id alone).
@@ -156,10 +257,16 @@ fun TuneUnsealApp(
     var batchCreateError by remember { mutableStateOf<String?>(null) }
 
     fun navigateTop(route: String) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        navigateTopLevel(
+            targetRoute = route,
+            startRoute = Routes.HOME,
+            host = NavControllerTopLevelHost(navController),
+        )
+    }
+
+    fun openPlaylists() {
+        if (currentRoute != Routes.PLAYLISTS) {
+            navController.navigate(Routes.PLAYLISTS)
         }
     }
 
@@ -175,6 +282,12 @@ fun TuneUnsealApp(
                 navController.navigate(Routes.playlist(viewPlaylistId))
             }
         }
+    }
+
+    // Predictive back matrix: at top-level destinations other than Home, back
+    // returns to Home; Home itself delegates to system predictive back.
+    BackHandler(enabled = currentRoute in TOP_ROUTES && currentRoute != Routes.HOME) {
+        navigateTop(Routes.HOME)
     }
 
     // ---------------------------------------------------------------------
@@ -319,9 +432,33 @@ fun TuneUnsealApp(
         val playlistContextId = target.playlistId?.takeIf { pid ->
             state.playlists.firstOrNull { it.id == pid }?.trackIds?.contains(latest.id) == true
         }
+        val sourceTracks = remember(target.sourceTrackIds, state.tracks, latest.id) {
+            if (target.sourceTrackIds.isEmpty()) {
+                listOf(latest)
+            } else {
+                val mapped = target.sourceTrackIds.mapNotNull { id -> state.track(id) }
+                if (mapped.any { it.id == latest.id }) mapped else mapped + latest
+            }
+        }
         TrackActionSheet(
             track = latest,
             onDismiss = { actionTarget = null },
+            onPlay = if (target.showPlayActions) {
+                {
+                    actionTarget = null
+                    playTracks(sourceTracks, latest)
+                }
+            } else {
+                null
+            },
+            onPlayNext = if (target.showPlayActions) {
+                {
+                    actionTarget = null
+                    viewModel.playNext(latest)
+                }
+            } else {
+                null
+            },
             onEditTags = {
                 actionTarget = null
                 if (latest.isEditable) {
@@ -413,7 +550,8 @@ fun TuneUnsealApp(
     }
 
     // ---------------------------------------------------------------------
-    // Layout shell: bottom navigation (compact) / navigation rail (wide)
+    // Layout shell: bottom navigation (compact) / navigation rail (wide),
+    // MiniPlayerBar above navigation, Snackbar above the mini player.
     // ---------------------------------------------------------------------
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
@@ -421,101 +559,197 @@ fun TuneUnsealApp(
         val playlists = remember(state.playlists, state.tracks) {
             buildPlaylistUiModels(state.playlists, state.tracks)
         }
+        val showMini = shouldShowMiniPlayer(playback.current != null, playback.queueLen) &&
+            currentRoute != Routes.PLAYER &&
+            currentRoute != Routes.QUEUE &&
+            !selectionActive
+
+        @Composable
+        fun MiniPlayerHost() {
+            val current = playback.current ?: return
+            MiniPlayerBar(
+                coverSeed = current.id,
+                title = current.title.ifBlank { resources.getString(R.string.unknown_title) },
+                artist = current.artist,
+                isPlaying = playback.isPlaying,
+                isBuffering = playback.isBuffering,
+                progress = playbackProgressFraction(playback.positionMs, playback.durationMs),
+                onClick = {
+                    if (currentRoute != Routes.PLAYER) {
+                        navController.navigate(Routes.PLAYER) { launchSingleTop = true }
+                    }
+                },
+                onTogglePlayPause = { togglePlayPause() },
+                onNext = { nextTrack() },
+            )
+        }
+
         Column(modifier = Modifier.fillMaxSize()) {
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (wide && topLevel && !selectionActive) {
                     NavigationRail {
                         TopDestination.entries.forEach { item ->
+                            val label = stringResource(item.labelRes)
                             NavigationRailItem(
                                 selected = currentRoute == item.route,
                                 onClick = { navigateTop(item.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = item.icon,
-                                        contentDescription = null,
-                                    )
-                                },
-                                label = { Text(stringResource(item.labelRes)) },
+                                icon = { Icon(imageVector = item.icon, contentDescription = null) },
+                                label = { Text(label) },
                             )
                         }
                     }
                 }
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    AppNavHost(
-                        navController = navController,
-                        viewModel = viewModel,
-                        state = state,
-                        playlists = playlists,
-                        onOpenTrack = { actionTarget = trackActionTarget(it) },
-                        onOpenTrackFromPlaylist = { playlistId, track ->
-                            actionTarget = playlistTrackActionTarget(playlistId, track)
-                        },
-                        onBatchAddToPlaylist = { ids -> addToPlaylistIds = ids },
-                        onBatchToggleFavorite = { ids -> viewModel.toggleFavoriteBatch(ids) },
-                        onRequestImport = { showImportSource = true },
-                        onImportM3u = { launchImportM3u() },
-                        onExportPlaylist = { launchExportPlaylist(it) },
-                        onOpenSearch = {
-                            if (currentRoute != Routes.SEARCH) navController.navigate(Routes.SEARCH)
-                        },
-                        onSelectionActiveChange = { selectionActive = it },
-                        navigateTop = { navigateTop(it) },
-                    )
-                    if (state.importingM3u) {
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .statusBarsPadding(),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 3.dp,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Text(
-                                    text = stringResource(R.string.m3u_importing),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
-                    }
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(16.dp),
-                    )
-                }
-            }
-            if (!wide && topLevel && !selectionActive) {
-                NavigationBar {
-                    TopDestination.entries.forEach { item ->
-                        NavigationBarItem(
-                            selected = currentRoute == item.route,
-                            onClick = { navigateTop(item.route) },
-                            icon = {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        AppNavHost(
+                            navController = navController,
+                            viewModel = viewModel,
+                            state = state,
+                            playlists = playlists,
+                            currentRoute = currentRoute,
+                            onPlayTrack = { source, track -> playTracks(source, track) },
+                            onOpenTrack = { track, source ->
+                                actionTarget = trackActionTarget(track, source.map { it.id })
+                            },
+                            onOpenTrackFromPlaylist = { playlistId, track, source ->
+                                actionTarget = playlistTrackActionTarget(
+                                    playlistId,
+                                    track,
+                                    source.map { it.id },
                                 )
                             },
-                            label = { Text(stringResource(item.labelRes)) },
+                            onOpenPlayerMore = { track ->
+                                actionTarget = trackActionTarget(
+                                    track = track,
+                                    sourceTrackIds = emptyList(),
+                                    showPlayActions = false,
+                                )
+                            },
+                            onOpenPlaylists = { openPlaylists() },
+                            onBatchAddToPlaylist = { ids -> addToPlaylistIds = ids },
+                            onBatchToggleFavorite = { ids -> viewModel.toggleFavoriteBatch(ids) },
+                            onRequestImport = { showImportSource = true },
+                            onImportM3u = { launchImportM3u() },
+                            onExportPlaylist = { launchExportPlaylist(it) },
+                            onOpenSearch = {
+                                if (currentRoute != Routes.SEARCH) navController.navigate(Routes.SEARCH)
+                            },
+                            onSelectionActiveChange = { selectionActive = it },
+                            navigateTop = { navigateTop(it) },
+                            onTogglePlayPause = { togglePlayPause() },
+                            onNextTrack = { nextTrack() },
+                            onPreviousTrack = { previousTrack() },
+                            onJumpQueue = { index -> jumpQueue(index) },
+                            onRetryPlayback = { retryPlayback() },
+                            onRemoveFromQueue = viewModel::removeFromQueue,
+                            onClearQueue = viewModel::clearQueue,
+                            onSetSpeed = viewModel::setPlaybackSpeed,
+                            onSetSleepMinutes = viewModel::setSleepTimerMinutes,
+                            onSetSleepAfterCurrent = viewModel::setSleepAfterCurrent,
+                            onClearSleepTimer = viewModel::clearSleepTimer,
+                            onClearInterruption = viewModel::clearInterruption,
+                            notificationPermissionState = notificationPermissionState(
+                                Build.VERSION.SDK_INT,
+                                notificationGranted,
+                            ),
+                            onOpenNotificationSettings = {
+                                if (!openAppNotificationSettings(context)) {
+                                    showMessage(resources.getString(R.string.error_open_picker))
+                                }
+                            },
+                            onClearCache = { viewModel.clearCache() },
+                            clearingCache = state.clearingCache,
                         )
+                        if (state.importingM3u) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .statusBarsPadding(),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                tonalElevation = 3.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = stringResource(R.string.m3u_importing),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        }
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(16.dp),
+                        )
+                    }
+                    if (wide && showMini) {
+                        // On wide screens there is no bottom NavigationBar to
+                        // absorb the navigation/taskbar inset, so lift the
+                        // mini player above the system navigation area.
+                        Box(modifier = Modifier.navigationBarsPadding()) {
+                            MiniPlayerHost()
+                        }
+                    }
+                }
+            }
+            if (!wide) {
+                if (showMini) {
+                    MiniPlayerHost()
+                }
+                if (topLevel && !selectionActive) {
+                    NavigationBar {
+                        TopDestination.entries.forEach { item ->
+                            val label = stringResource(item.labelRes)
+                            NavigationBarItem(
+                                selected = currentRoute == item.route,
+                                onClick = { navigateTop(item.route) },
+                                icon = { Icon(imageVector = item.icon, contentDescription = null) },
+                                label = { Text(label) },
+                            )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * Adapts the Compose [NavHostController] to [TopLevelNavHost] so top-level
+ * navigation semantics are unit-testable with a faithful fake.
+ */
+private class NavControllerTopLevelHost(
+    private val navController: NavHostController,
+) : TopLevelNavHost {
+    override val currentRoute: String?
+        get() = navController.currentDestination?.route
+
+    override fun popBackStack(route: String, inclusive: Boolean, saveState: Boolean): Boolean =
+        navController.popBackStack(route, inclusive = inclusive, saveState = saveState)
+
+    override fun navigateTopLevel(route: String, restoreState: Boolean) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            this.restoreState = restoreState
+        }
+    }
+
+    override fun popRestoredChildPagesAbove(route: String): Boolean =
+        navController.popBackStack(route, inclusive = false)
 }
 
 @Composable
@@ -524,8 +758,12 @@ private fun AppNavHost(
     viewModel: AppViewModel,
     state: AppUiState,
     playlists: List<com.janeluo.tuneunseal.designsystem.model.PlaylistUiModel>,
-    onOpenTrack: (TrackUiModel) -> Unit,
-    onOpenTrackFromPlaylist: (String, TrackUiModel) -> Unit,
+    currentRoute: String,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
+    onOpenTrackFromPlaylist: (String, TrackUiModel, List<TrackUiModel>) -> Unit,
+    onOpenPlayerMore: (TrackUiModel) -> Unit,
+    onOpenPlaylists: () -> Unit,
     onBatchAddToPlaylist: (List<String>) -> Unit,
     onBatchToggleFavorite: (List<String>) -> Unit,
     onRequestImport: () -> Unit,
@@ -534,8 +772,31 @@ private fun AppNavHost(
     onOpenSearch: () -> Unit,
     onSelectionActiveChange: (Boolean) -> Unit,
     navigateTop: (String) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNextTrack: () -> Unit,
+    onPreviousTrack: () -> Unit,
+    onJumpQueue: (Int) -> Unit,
+    onRetryPlayback: () -> Unit,
+    onRemoveFromQueue: (Int) -> Unit,
+    onClearQueue: () -> Unit,
+    onSetSpeed: (Double) -> Unit,
+    onSetSleepMinutes: (Int) -> Unit,
+    onSetSleepAfterCurrent: () -> Unit,
+    onClearSleepTimer: () -> Unit,
+    onClearInterruption: () -> Unit,
+    notificationPermissionState: NotificationPermissionUiState,
+    onOpenNotificationSettings: () -> Unit,
+    onClearCache: () -> Unit,
+    clearingCache: Boolean,
 ) {
-    val back: () -> Unit = { navController.popBackStack() }
+    val back: () -> Unit = {
+        if (!navController.popBackStack()) {
+            navController.navigate(Routes.HOME) {
+                popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+            }
+        }
+    }
+    val playback = state.playback
     NavHost(
         navController = navController,
         startDestination = Routes.HOME,
@@ -556,11 +817,12 @@ private fun AppNavHost(
                 onRetry = viewModel::refresh,
                 onSearch = onOpenSearch,
                 onOpenLibrary = { navigateTop(Routes.LIBRARY) },
-                onOpenPlaylists = { navigateTop(Routes.PLAYLISTS) },
+                onOpenPlaylists = onOpenPlaylists,
                 onOpenRecent = { navController.navigate(Routes.RECENT) },
                 onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
                 onRequestImport = onRequestImport,
                 onImportM3u = onImportM3u,
+                onPlayTrack = onPlayTrack,
                 onOpenTrack = onOpenTrack,
             )
         }
@@ -574,15 +836,30 @@ private fun AppNavHost(
                 scanning = state.scanning,
                 onRetry = viewModel::refresh,
                 onSearch = onOpenSearch,
+                onOpenPlaylists = onOpenPlaylists,
                 onImportMusic = onRequestImport,
                 onImportM3u = onImportM3u,
                 onRescan = viewModel::rescan,
                 onOpenAlbum = { navController.navigate(Routes.album(it)) },
                 onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                onPlayTrack = onPlayTrack,
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
                 onSelectionActiveChange = onSelectionActiveChange,
+            )
+        }
+        composable(Routes.SETTINGS) {
+            SettingsScreen(
+                snapshot = playback,
+                permissionState = notificationPermissionState,
+                clearingCache = clearingCache,
+                appVersion = BuildConfig.VERSION_NAME,
+                onBack = null,
+                onSetMode = viewModel::setPlayMode,
+                onSetSpeed = onSetSpeed,
+                onOpenNotificationSettings = onOpenNotificationSettings,
+                onClearCache = onClearCache,
             )
         }
         composable(Routes.PLAYLISTS) {
@@ -601,6 +878,7 @@ private fun AppNavHost(
                 },
                 onDeletePlaylist = { viewModel.deletePlaylist(it) },
                 onExportPlaylist = onExportPlaylist,
+                onBack = back,
             )
         }
         composable(
@@ -615,6 +893,7 @@ private fun AppNavHost(
                 onBack = back,
                 onSearch = onOpenSearch,
                 onRetry = viewModel::refresh,
+                onPlayTrack = onPlayTrack,
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
@@ -634,6 +913,7 @@ private fun AppNavHost(
                 onSearch = onOpenSearch,
                 onRetry = viewModel::refresh,
                 onOpenAlbum = { navController.navigate(Routes.album(it)) },
+                onPlayTrack = onPlayTrack,
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
@@ -659,6 +939,7 @@ private fun AppNavHost(
                 onBack = back,
                 onRetry = viewModel::refresh,
                 onOpenLibrary = { navigateTop(Routes.LIBRARY) },
+                onPlayTrack = onPlayTrack,
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
@@ -675,6 +956,7 @@ private fun AppNavHost(
                 onSearch = onOpenSearch,
                 onRetry = viewModel::refresh,
                 onOpenLibrary = { navigateTop(Routes.LIBRARY) },
+                onPlayTrack = onPlayTrack,
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
@@ -692,6 +974,7 @@ private fun AppNavHost(
                 onRetry = viewModel::refresh,
                 onOpenAlbum = { navController.navigate(Routes.album(it)) },
                 onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                onPlayTrack = onPlayTrack,
                 onOpenTrack = onOpenTrack,
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
@@ -723,7 +1006,10 @@ private fun AppNavHost(
                 },
                 onExportM3u = { onExportPlaylist(playlistId) },
                 onAddTracks = { navController.navigate(Routes.playlistAddTracks(playlistId)) },
-                onOpenTrack = { track -> onOpenTrackFromPlaylist(playlistId, track) },
+                onPlayTrack = onPlayTrack,
+                onOpenTrack = { track, source ->
+                    onOpenTrackFromPlaylist(playlistId, track, source)
+                },
                 onRemoveTracks = { viewModel.removeTracksFromPlaylist(playlistId, it) },
                 onBatchAddToPlaylist = onBatchAddToPlaylist,
                 onBatchToggleFavorite = onBatchToggleFavorite,
@@ -797,6 +1083,84 @@ private fun AppNavHost(
                     )
                 },
                 onClearSaveError = viewModel::clearTagSaveError,
+            )
+        }
+        composable(Routes.PLAYER) {
+            val current = playback.current
+            val libraryTrack = current?.let { state.track(it.id) }
+            val track = libraryTrack ?: current?.let { item ->
+                TrackUiModel(
+                    id = item.id,
+                    title = item.title,
+                    artist = item.artist,
+                    album = item.album,
+                    durationMs = item.durationMs,
+                )
+            }
+            PlayerScreen(
+                snapshot = playback,
+                track = track,
+                onBack = back,
+                onOpenQueue = {
+                    navController.navigate(Routes.QUEUE) { launchSingleTop = true }
+                },
+                onOpenMore = {
+                    if (track != null) onOpenPlayerMore(track)
+                },
+                onGoLibrary = { navigateTop(Routes.LIBRARY) },
+                onToggleFavorite = {
+                    if (track != null) viewModel.toggleFavorite(track.id)
+                },
+                onTogglePlayPause = onTogglePlayPause,
+                onNext = onNextTrack,
+                onPrevious = onPreviousTrack,
+                onCycleMode = viewModel::cyclePlayMode,
+                onSeek = viewModel::seekTo,
+                onRetry = onRetryPlayback,
+                onRemoveCurrent = {
+                    playback.queueIndex?.let { onRemoveFromQueue(it) }
+                },
+                onDismissInterruption = onClearInterruption,
+                onSetSpeed = onSetSpeed,
+                onSetSleepMinutes = onSetSleepMinutes,
+                onSetSleepAfterCurrent = onSetSleepAfterCurrent,
+                onClearSleepTimer = onClearSleepTimer,
+            )
+        }
+        composable(Routes.QUEUE) {
+            QueueScreen(
+                snapshot = playback,
+                canAddTracks = state.tracks.isNotEmpty(),
+                onBack = back,
+                onJump = { index -> onJumpQueue(index) },
+                onPlayNext = { item -> viewModel.playNextItem(item) },
+                onRemove = onRemoveFromQueue,
+                onClear = onClearQueue,
+                onAddTracks = {
+                    navController.navigate(Routes.QUEUE_ADD) { launchSingleTop = true }
+                },
+                onGoLibrary = { navigateTop(Routes.LIBRARY) },
+                onOpenPlayer = {
+                    if (currentRoute != Routes.PLAYER) {
+                        navController.navigate(Routes.PLAYER) { launchSingleTop = true }
+                    }
+                },
+            )
+        }
+        composable(Routes.QUEUE_ADD) {
+            QueueAddTracksScreen(
+                allTracks = state.tracks,
+                onBack = back,
+                onImportMusic = {
+                    back()
+                    navigateTop(Routes.LIBRARY)
+                    onRequestImport()
+                },
+                onAdd = { ids ->
+                    val selected = ids.mapNotNull { state.track(it) }
+                    viewModel.appendToQueue(selected)
+                    back()
+                },
             )
         }
     }

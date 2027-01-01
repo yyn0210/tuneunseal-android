@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MoreVert
@@ -61,6 +62,7 @@ fun PlaylistsScreen(
     onDeletePlaylist: (String) -> Unit,
     onExportPlaylist: (String) -> Unit,
     importingM3u: Boolean = false,
+    onBack: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
@@ -154,6 +156,16 @@ fun PlaylistsScreen(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ),
                 title = { Text(stringResource(R.string.title_playlists)) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
+                            )
+                        }
+                    }
+                },
                 actions = {
                     IconButton(onClick = onSearch) {
                         Icon(

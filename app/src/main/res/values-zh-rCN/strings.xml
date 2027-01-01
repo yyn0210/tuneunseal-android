@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TuneUnseal</string>
+    <string name="notification_channel_name">播放</string>
+    <string name="notification_action_stop">停止</string>
+    <string name="notification_unknown_title">未知曲目</string>
+</resources>

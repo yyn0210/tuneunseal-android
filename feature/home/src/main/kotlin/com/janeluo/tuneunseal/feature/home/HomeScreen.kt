@@ -76,7 +76,8 @@ fun HomeScreen(
     onOpenFavorites: () -> Unit,
     onRequestImport: () -> Unit,
     onImportM3u: () -> Unit,
-    onOpenTrack: (TrackUiModel) -> Unit,
+    onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
+    onOpenTrack: (TrackUiModel, List<TrackUiModel>) -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -165,8 +166,8 @@ fun HomeScreen(
                                 recentTracks.take(3).forEach { track ->
                                     TrackRow(
                                         track = track,
-                                        onClick = { onOpenTrack(track) },
-                                        onMore = { onOpenTrack(track) },
+                                        onClick = { onPlayTrack(recentTracks, track) },
+                                        onMore = { onOpenTrack(track, recentTracks) },
                                     )
                                 }
                             }

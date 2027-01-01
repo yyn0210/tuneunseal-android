@@ -30,7 +30,9 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.AlertDialog
@@ -125,6 +127,8 @@ fun TrackActionSheet(
     onToggleFavorite: () -> Unit,
     onDetails: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    onPlay: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -154,6 +158,20 @@ fun TrackActionSheet(
                 }
             }
             androidx.compose.material3.HorizontalDivider()
+            if (onPlay != null) {
+                SheetActionRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    label = stringResource(R.string.action_play),
+                    onClick = onPlay,
+                )
+            }
+            if (onPlayNext != null) {
+                SheetActionRow(
+                    icon = Icons.Rounded.QueuePlayNext,
+                    label = stringResource(R.string.action_play_next),
+                    onClick = onPlayNext,
+                )
+            }
             val editReason = when (track.editability) {
                 TrackEditability.EDITABLE -> null
                 TrackEditability.READ_ONLY_GRANT, TrackEditability.NOT_IN_TREE ->
