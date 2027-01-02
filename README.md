@@ -7,33 +7,41 @@ only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host p
 **v0.1.0 has been released** (2027-01-02): [TuneUnseal Android v0.1.0](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0)
 covers M0–M4 plus the release workflow and does **not** include M5. The public `main` branch continues
 M5 development (online search, 5-plugin integration, playback cache and downloads); M5 is not part of
-v0.1.0.
+v0.1.0, and the M5 milestone is not yet accepted (real 5-plugin integration, OS-09, still needs
+independent verification in a private environment).
 
-The v0.1.0 baseline is **M4 — plugin host v2 and plugin management**: the M0 engineering, compliance
-and CI baseline; M1 local library (M1-A persistent core, M1-B SAF library data layer, M1-C Compose
-local library UI); M2 playback/queue, Media3/MediaSession system integration, Player, Queue and
-Settings pages; M3 LRC lyrics and offsets, full-screen immersive lyrics page, 10-band equalizer/7
-presets/loudness levelling on a Media3 `AudioProcessor` chain, 32-band PCM spectrum, and the Equalizer
-page; and M4 `.tupkg` validation/installation, Chicory 1.7.5 ABI v2 runtime, the five host functions
+The current `main` development line is **M5 — online search, plugins integration, playback cache and
+downloads** on top of the v0.1.0 / M4 baseline: the M0 engineering, compliance and CI baseline; M1
+local library (M1-A persistent core, M1-B SAF library data layer, M1-C Compose local library UI); M2
+playback/queue, Media3/MediaSession system integration, Player, Queue and Settings pages; M3 LRC lyrics
+and offsets, full-screen immersive lyrics page, 10-band equalizer/7 presets/loudness levelling on a
+Media3 `AudioProcessor` chain, 32-band PCM spectrum, and the Equalizer page; M4 `.tupkg`
+validation/installation, Chicory 1.7.5 ABI v2 runtime, the five host functions
 (http/log/config/secret/file), permissions/audit/config persistence, declarative Compose plugin UI,
-and the plugin management page. Online search/5-plugin integration/downloads (M5), auto-update v2
-(M6) and legal/final acceptance (M7) are not implemented yet. Release engineering provides the
-tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: ['v*']` with a
-`workflow_dispatch` manual re-run) used for v0.1.0; see
-[`docs/release-process.md`](docs/release-process.md) and the public release record
+and the plugin management page; and M5 online source discovery and settings, two-phase concurrent
+search with filtering/hiding, cache-first playback with `plugin_data` passthrough, single/batch
+downloads to MediaStore/SAF with a `dataSync` foreground service, best-effort cover embedding, the
+Online tab and Settings online/download sections. Auto-update v2 (M6) and legal/final acceptance (M7)
+are not implemented yet. Release engineering provides the tag-push GitHub Release workflow
+(`.github/workflows/release.yml`, `push: tags: ['v*']` with a `workflow_dispatch` manual re-run) used
+for v0.1.0; see [`docs/release-process.md`](docs/release-process.md) and the public release record
 [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
-## Status and scope (M0 + M1 + M2 + M3 + M4)
+## Status and scope (M0 + M1 + M2 + M3 + M4 + M5)
 
 - Application ID / package: `com.janeluo.tuneunseal`
 - Device range: `minSdk 28` (Android 9+), `targetSdk 36`, `compileSdk 36`; arm64-v8a physical devices
   and x86_64 emulators; JDK 17, Gradle 8.14.3, AGP 8.13.2, Kotlin 2.2.21
-- Modules: 9 `core/*` (incl. `core:designsystem` and `core:playback`) + 11 `feature/*` + `app`; M2
-  implements `core:playback`, `feature:player`, `feature:settings`, `feature:home` mini-player
-  integration and `app` playback wiring; M3 implements `feature:lyrics`, `feature:equalizer`, DSP and
-  spectrum in `core:playback`/`core:model` and `app` playback wiring; M4 implements `core:plugin-host`
-  (package/runtime/host/permissions/audit/secrets), `feature:plugins`, `core:model` manifest/CLI model
-  and `app` plugin wiring; remaining feature modules stay placeholders until their milestones
+- Modules: 10 `core/*` (incl. `core:designsystem`, `core:playback` and `core:online`) + 11
+  `feature/*` + `app`; M2 implements `core:playback`, `feature:player`, `feature:settings`,
+  `feature:home` mini-player integration and `app` playback wiring; M3 implements `feature:lyrics`,
+  `feature:equalizer`, DSP and spectrum in `core:playback`/`core:model` and `app` playback wiring; M4
+  implements `core:plugin-host` (package/runtime/host/permissions/audit/secrets), `feature:plugins`,
+  `core:model` manifest/CLI model and `app` plugin wiring; M5 implements `core:online` (search/resolve/
+  download contract and HTTP guard), `feature:online` (Online page and Settings sections), cover
+  embedding in `core:library`, online settings in `core:model` and `app` online wiring (coordinator,
+  download queue, MediaStore/SAF directories, `dataSync` foreground service, notifications); remaining
+  feature modules stay placeholders until their milestones
 - Build logic: convention plugins in `build-logic/`; version catalog in `gradle/libs.versions.toml`
 - Plugin runtime: `core/plugin-host` implements ABI v2 on **Chicory 1.7.5** with full `WasiPreview1`,
   the five host functions, `PluginManager`, audit log, AES-256-GCM secret vault and OkHttp/SAF hosts;
@@ -192,10 +200,52 @@ tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: 
     desktop-style plugin terminal CLI.
   - Dependencies: added `okhttp 4.12.0` (runtime), `mockwebserver 4.12.0` (unit tests only) and
     `androidx.documentfile 1.0.0` to the version catalog, SBOM and notices.
+- **M5 online search, plugins integration, playback cache and downloads**:
+  - `core:online`: `OnlineModels.kt`/`OnlineContract.kt` (`tuneunseal.online.v1` search/resolve
+    contract, response validation, URL policy, `plugin_data` opaque passthrough, hidden-reason and
+    trial-clip classification, filter/size helpers), `OnlineSources.kt` (discovery of valid, enabled
+    `online-search` plugins sorted by id/name, availability classification, settings normalization),
+    `OnlineService.kt` (two-phase search: per-source concurrent stage A with per-source error
+    isolation and incremental preview, stage B probe up to 12 workers sharing a 15 s budget with 6 s
+    per-row timeout; cache-first `acquireOnlineAudio`; `downloadOnlineTrack` with HTTP 2xx /
+    `Content-Length` consistency / 32 KiB–100 MiB / explicit non-audio `Content-Type` rejection and
+    temp cleanup), `OnlineDownloads.kt` (file-name sanitizing, reserved names, unique
+    non-overwriting release, temp `.tuneunseal-<token>.part`), `OnlineCover.kt` (cover fetch
+    validation), and `OnlineNetGuard.kt`/`GuardedHttpClient.kt` (direct HTTP with per-hop
+    private-network blocking including 6to4 `2002::/16` and NAT64 `64:ff9b::/96` embedded IPv4,
+    DNS pinning, redirect cap and timeouts; clear-text platform policy applies as in M4).
+  - `core:library`: `CoverEmbedder.kt` + `TagWriter.applyCover/verifyCover` write MP3/FLAC/WAV/MP4/OGG
+    covers through a temp sibling with read-back verification; unsupported/corrupt containers leave
+    original bytes untouched and return a cover warning.
+  - `core:model`: `Settings` adds `online_sources`, `online_sources_set`, `online_limit` (default 20,
+    clamped 5–50, deduped, unset means all, explicit empty selection persisted, unknown IDs retained)
+    and SAF tree URI acceptance for `download_dir`.
+  - `feature:online`: Online page (search field, validation/status banners, download-folder row,
+    empty states with "Open Plugins", source chips + select all/none + per-source limit slider,
+    filter/hide summary/show-unplayable toggle, wide table vs narrow cards, row select/play/download
+    with statuses and cover warnings, batch download + progress) and Settings online/download
+    sections (sources, limit, effective download path + default/custom badge, folder picker, restore
+    default).
+  - `app`: 5th bottom destination `Online`; `OnlineCoordinator` (plugin-source refresh on plugin
+    changes/route/resume, search generation cancellation, cache-first playback through
+    `PlaybackController.playQueue`, single/batch download enqueue + foreground service start),
+    `OnlineDownloadQueue` (per-batch 3-way concurrency, in-flight dedupe, batch continues on failure,
+    `clearFinishedRows` on new search), `AndroidDownloadDirectories` (MediaStore
+    `Download/TuneUnseal` on API 29+, app-private `filesDir/downloads` on API 28, SAF tree with
+    persisted permission, unique ` (n)` names, serialized publish), `DownloadDirPlanning` (pure
+    fallback/display helpers), `OnlineDownloadService` (`dataSync` foreground service with ongoing
+    progress and completion notifications, graceful degradation when notification permission is
+    denied), and `OnlineDownloadNotifications` snapshot formatting.
+  - Docs: [`docs/m5-design-spec.md`](docs/m5-design-spec.md) records OS-01..OS-09 behavior, decisions,
+    test mapping, emulator evidence and unverified items.
 - **Permissions**: the app manifest declares `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
-  `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `WAKE_LOCK` (`WAKE_LOCK` is used by ExoPlayer
-  `setWakeMode(C.WAKE_MODE_LOCAL)` for local playback) and (M4) `INTERNET` for the plugin
-  `http_request` host function only — the only permission M4 adds. The merged APK additionally
+  `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, (M5) `FOREGROUND_SERVICE_DATA_SYNC`,
+  `WAKE_LOCK` (`WAKE_LOCK` is used by ExoPlayer `setWakeMode(C.WAKE_MODE_LOCAL)` for local playback)
+  and (M4) `INTERNET` for plugin `http_request` and M5 online search/audio downloads —
+  `FOREGROUND_SERVICE_DATA_SYNC` is the only permission M5 adds. Default downloads use
+  `MediaStore.Downloads/TuneUnseal` on API 29+ (no storage permission), app-private
+  `filesDir/downloads` on API 28, or a user-picked SAF tree with persisted read/write permission.
+  The merged APK additionally
   carries `ACCESS_NETWORK_STATE` contributed by `androidx.media3:media3-common` (transitive since
   M2), plus androidx's `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` signature permission; no
   storage/media/location/record/phone permissions; `allowBackup="false"` is kept. Local audio is accessed only through M1 SAF grants or
@@ -219,6 +269,17 @@ tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: 
   `allow` (or direct host-grant wiring in tests). `min_app_version` is compared against desktop
   baseline `0.6.1` rather than the Android `versionName` (`0.1.0-dev`). Details in
   [`docs/m4-design-spec.md`](docs/m4-design-spec.md).
+- **M5 default decisions and limits**: downloads run in a `dataSync` foreground service with an
+  ongoing progress notification and a completion notification (if `POST_NOTIFICATIONS` is denied on
+  Android 13+, downloads continue and status is shown in the Online page instead); API 29+ default
+  is `MediaStore.Downloads/TuneUnseal`, API 28 falls back to app-private `filesDir/downloads`;
+  custom folders use `ACTION_OPEN_DOCUMENT_TREE` with persisted read/write grants; `download_dir`
+  accepts a SAF tree URI (desktop absolute paths are still accepted by the shared schema but ignored
+  on Android with a fallback to default); playback uses cache-first "download then play"
+  (`cacheDir/remote/<source_id>/<hash>.<ext>`, `<32 KiB` rejected as tone/clip, >100 MiB rejected);
+  cover embedding is best-effort and failures surface as "downloaded, but cover embedding failed"
+  without blocking the audio file. `plugin_data` is passed through opaquely from search to resolve,
+  playback and download. Details in [`docs/m5-design-spec.md`](docs/m5-design-spec.md).
 - **Decisions and measured differences**: D5 — Android preserves pitch when changing speed (desktop
   shifts pitch); invalid `playback_speed` falls back to `1.0`. D4 (resolved, option A) — on the API
   34 x86_64 emulator MP3/FLAC/WAV/OGG Vorbis/AAC M4A/AAC MP4/ALAC M4A play; AIFF is
@@ -227,20 +288,27 @@ tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: 
   [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
   [`docs/m2-design-spec.md`](docs/m2-design-spec.md); M3 design/behavior spec:
   [`docs/m3-design-spec.md`](docs/m3-design-spec.md); M4 design/behavior spec:
-  [`docs/m4-design-spec.md`](docs/m4-design-spec.md)
-- **Tests and checks**: 517 JVM unit tests across all modules (core:model 74, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 80, feature:plugins 8,
-  app 79) — M1–M3's 418 tests are unchanged and M4 adds 99 (rework +22); debug APK, Android Lint
-  (0 errors; all modules 43 warnings: :app 11, core:designsystem 31, feature:settings 1; version
-  notices vary by environment), CycloneDX SBOM/notices (146 components, all Apache-2.0), sensitive
-  scan (267 files, 249 text, 1 allowlisted binary, 17 synthetic wasm fixtures, 0 denylist rules)
-  and scanner regression tests (17 tests) pass locally. Emulator verification for M4 uses the
-  isolated dedicated test AVD `tuneunseal_verify_api34` (API 34 x86_64, never the daily emulator)
-  with a local synthetic example `.tupkg`; screenshots, UI hierarchy dumps and state/log excerpts
-  are attached to the PRODUCT-185 validation record, not committed here (no `.tupkg` is ever
-  committed or attached). Emulator verification for M3 (Player spectrum, immersive lyrics + offset
-  persistence + track-switch refresh, Equalizer presets/sliders/dialog/loudness/reset, Settings
-  entry, en/zh, compact/wide) used the same isolated AVD.
+  [`docs/m4-design-spec.md`](docs/m4-design-spec.md); M5 design/behavior spec:
+  [`docs/m5-design-spec.md`](docs/m5-design-spec.md)
+- **Tests and checks**: 638 JVM unit tests across all modules (core:model 74, core:store 68,
+  core:library 90, core:designsystem 21, core:online 76, core:playback 101, core:plugin-host 80,
+  feature:online 9, feature:plugins 8, app 111) — M1–M4's 517 tests are unchanged and M5 adds 121;
+  debug APK, Android Lint (0 errors; warnings are pre-existing version/deprecation/inlined-API
+  notices; `dataSync` and notification constants remain `InlinedApi` warnings because minSdk is 28),
+  CycloneDX SBOM/notices (146 components, all Apache-2.0), sensitive scan and scanner regression
+  tests (17 tests) pass locally. Emulator verification for M5 uses the isolated dedicated test AVD
+  `tuneunseal_verify_api34` (API 34 x86_64, never the daily emulator) with a local synthetic
+  online-search example `.tupkg` (built from the allowlisted synthetic wasm fixture, not committed
+  or attached): Online tab empty/ready/disabled states, source refresh on install/enable/disable,
+  empty-query and no-source validation, per-source search error isolation, Settings online source
+  and download sections, SAF custom folder selection + persistence + restore default, en/zh and
+  font scale; screenshots and UI hierarchy dumps are attached to the PRODUCT-195 validation record.
+  Real 5-plugin integration (OS-09) and successful network download/notification/MediaStore
+  publishing were not verified in the public environment (private `.tupkg` packages are unavailable
+  and loopback/private hosts are blocked by `OnlineNetGuard`); see
+  [`docs/m5-design-spec.md`](docs/m5-design-spec.md) §10 and `docs/parity-differences.md`. M4
+  verification (plugin install wizard, permissions/config/actions/audit, debug CLI receiver) and M3
+  verification used the same isolated AVD.
 - **Release builds** are **unsigned by default** (no keystore exists in the repo or CI); optional
   release signing can be enabled only through GitHub Actions Secrets, and `AUTO_INSTALL_ENABLED=false`
 - Release workflow: `.github/workflows/release.yml` is triggered by pushing a `v*` tag (and keeps
@@ -284,12 +352,23 @@ tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: 
    broadcasts are rejected. Android's targetSdk 36 cleartext policy blocks plugin `http://`
    requests (`http_error`); only `https://` hosts work on device. Emulator screenshots/UI dumps are
    cross-checked by the agent (it cannot view rendered images directly).
-5. **Known parity differences** are recorded honestly in
+5. **M5 limitations**: real integration with the 5 official private `.tupkg` plugins (OS-09: search,
+  resolve, playback cache, download and cover embedding per source) is **not verified** in the
+  public repo/CI because private plugin packages and credentials are absent; synthetic fixture
+  coverage verifies the host contract, runtime, UI states and download pipeline. Production
+  `OnlineNetGuard` blocks loopback/private hosts, so emulator E2E cannot download audio from a
+  local mock server; successful network download, foreground-service notifications and MediaStore
+  publishing are covered by JVM tests/code review and require real public hosts + physical/manual
+  verification. Online search results from a disabled/uninstalled plugin are hidden until a source
+  is enabled again (selection and limit are retained). SAF destinations cannot hard-link, so unique
+  naming relies on serialized publish checks; a process crash between publish steps could leave a
+  partial file, and downloads are not resumable (no range resume, no queue management UI).
+6. **Known parity differences** are recorded honestly in
    [`docs/parity-differences.md`](docs/parity-differences.md) (D5 pitch behavior, D4 AIFF on the
    measured emulator, no tray/global hotkeys, Android background/SAF constraints, exported
    MediaSessionService restricted by `PlaybackControllerAccess`, process-lifetime noisy receiver,
    asynchronous persistence semantics).
-6. `local.properties`, `.tupkg`, keystores and grading/test reports are git-ignored and never committed;
+7. `local.properties`, `.tupkg`, keystores and grading/test reports are git-ignored and never committed;
    no binary audio fixtures are committed.
 
 ## Repository layout
@@ -305,7 +384,7 @@ core/
   playback/                  Pure playback engine, queue, sleep timer, focus policy (M2), DSP/FFT/spectrum (M3)
   plugin-host/               Chicory 1.7.5 WASM plugin runtime + ABI v2 host, package install, host
                              functions (http/file/config/secret/log), permissions, audit, secrets (M4)
-  online/                    Online search orchestration (M5+)
+  online/                    Online search/resolve/download contract, online settings, cache/download pipeline (M5)
   update/                    Signed update checker/installer (M6+)
   legal/                     Legal documents and first-run gate (M7)
 feature/
@@ -313,7 +392,8 @@ feature/
   player, settings                          M2 Player/Queue and Settings pages (+ M4 plugin settings slot)
   lyrics, equalizer                           M3 Immersive lyrics and Equalizer pages
   plugins                                     M4 Plugin management page, config form, permission prompt
-  online, update                              placeholders (later milestones)
+  online                                      M5 Online search page and Settings online/download sections
+  update                                      placeholder (M6)
 build-logic/                 Convention plugins (application/library/library+compose)
 gradle/libs.versions.toml    Version catalog
 tools/                       third-party notices generator + fail-closed sensitive scan + scan tests
@@ -324,6 +404,7 @@ docs/m4-design-spec.md       M4 plugin host v2 and plugin management design and 
 docs/release-process.md      Tag-push GitHub Release runbook, signing secrets, v0.1.0 release record and post-release checks
 docs/release-notes-v0.1.0.md Release notes used by the tag-push release workflow for v0.1.0
 docs/releases/v0.1.0.md      Public v0.1.0 release record (tag, commit, workflow run, assets, scope, checksums)
+docs/m5-design-spec.md       M5 online search, plugins integration, playback cache and downloads spec
 docs/spikes/                 Recorded generic spike conclusions
 docs/parity-differences.md   Desktop v0.6.1 vs Android differences and test parity
 ```
@@ -376,8 +457,8 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 517 total)
-./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 43 warnings = :app 11, core:designsystem 31, feature:settings 1)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 638 total)
+./gradlew lintDebug                   # Android Lint (all modules; 0 errors)
 ./gradlew :app:assembleRelease        # release APK (unsigned unless signing inputs are set; R8 minified + resource shrinking)
 ./gradlew :app:bundleRelease          # release AAB (same signing rules)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
@@ -544,6 +625,31 @@ Synthetic WAT/WASM fixtures under `core/plugin-host/src/test/resources/wasm/` (e
 for this project) exercise ABI/error/timeout/memory/isolation behavior in JVM unit tests and
 instrumentation.
 
+## Online search, playback cache and downloads (M5)
+
+`core:online` implements the `tuneunseal.online.v1` plugin contract on top of the M4 plugin runtime:
+online sources are valid, enabled plugins declaring `online-search`, sorted by id/name; searches run
+stage A per source concurrently with incremental results and per-source error isolation, then stage
+B probes rows missing format/size with up to 12 concurrent `resolve` calls sharing a 15 s budget.
+Results are filtered locally (multi-keyword AND plus `song:`/`artist:`/`album:` prefixes), missing
+fields render as `—`/unknown, and unplayable or trial-clip rows are hidden by default with a summary
+and a "show unplayable" toggle. `plugin_data` passes through opaquely from search to resolve, playback
+and download.
+
+Playback is cache-first: audio is fetched by the host direct HTTP client with per-hop `NetGuard`
+checks into `cacheDir/remote/<source_id>/<hash>.<ext>` (`.part` then rename; replay reads the cache
+without network) and handed to Media3 via `PlaybackController.playQueue`. Downloads run single or
+batch in `OnlineDownloadService` (`dataSync` foreground service, 3 concurrent per batch, in-flight
+dedupe, failures isolated; overlapping enqueues stop the service with the latest start id and the
+completion notification is posted at most once) to MediaStore `Download/TuneUnseal` (API 29+),
+app-private `filesDir/downloads` (API 28) or a user-selected SAF tree with persisted permission.
+Files are validated (HTTP 2xx, `Content-Length`, 32 KiB–100 MiB, rejecting explicit non-audio
+`Content-Type`), staged as `.part`,
+published under unique non-overwriting names (` (n)`), and get a best-effort embedded cover whose
+failure only adds a warning. The `Online` bottom tab hosts search/results and links empty states to
+plugin management; Settings adds online sources/limit and download-folder sections. Full behavior,
+test mapping and unverified items are in [`docs/m5-design-spec.md`](docs/m5-design-spec.md).
+
 ## Compliance baseline
 
 - `LICENSE` (NO CLAUDE License 1.0, NCL-1.0), `NOTICE` copied verbatim from desktop v0.6.1.
@@ -568,6 +674,7 @@ instrumentation.
 - [`docs/m2-design-spec.md`](docs/m2-design-spec.md)
 - [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
 - [`docs/m4-design-spec.md`](docs/m4-design-spec.md)
+- [`docs/m5-design-spec.md`](docs/m5-design-spec.md)
 - [`docs/release-process.md`](docs/release-process.md)
 - [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md)
 - [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md)

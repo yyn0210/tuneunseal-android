@@ -166,18 +166,42 @@ fun isValidUpdateUrl(value: String): Boolean {
 }
 
 /**
- * Desktop-compatible absolute-path check for `settings.download_dir`.
+ * Whether [value] is a persistable SAF tree URI (`content://<authority>/tree/<docId>`).
  *
- * The check is deterministic across platforms (POSIX absolute, Windows drive
- * or UNC) instead of depending on the host OS filesystem. M5 may extend this
- * once `download_dir` adopts SAF tree URIs (see `docs/parity-differences.md`).
+ * M5 extends `settings.download_dir` to accept SAF tree URIs for custom
+ * download directories; whitespace, control characters, empty authorities,
+ * missing tree IDs and path traversal segments are rejected.
+ */
+fun isSafTreeUri(value: String): Boolean {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || Character.isISOControl(it) }) return false
+    val uri = try {
+        URI(trimmed)
+    } catch (_: URISyntaxException) {
+        return false
+    }
+    if (!uri.scheme.equals("content", ignoreCase = true)) return false
+    if (uri.authority.isNullOrEmpty()) return false
+    if (uri.rawQuery != null || uri.rawFragment != null) return false
+    val segments = (uri.rawPath ?: "").split('/').filter { it.isNotEmpty() }
+    if (segments.any { it == "." || it == ".." }) return false
+    val treeIndex = segments.indexOf("tree")
+    if (treeIndex < 0 || treeIndex + 1 >= segments.size) return false
+    return segments[treeIndex + 1].isNotEmpty()
+}
+
+/**
+ * Android-compatible download directory check for `settings.download_dir`:
+ * accepts desktop absolute paths (POSIX absolute, Windows drive or UNC) and
+ * SAF tree URIs (`content://.../tree/...`). Empty means the platform default.
  */
 fun isAbsoluteDownloadDir(value: String): Boolean {
     val trimmed = value.trim()
     if (trimmed.isEmpty() || trimmed.contains('\u0000')) return false
     if (trimmed.startsWith("/")) return true
     if (Regex("""^[A-Za-z]:[/\\]""").containsMatchIn(trimmed)) return true
-    return trimmed.startsWith("\\")
+    if (trimmed.startsWith("\\")) return true
+    return isSafTreeUri(trimmed)
 }
 
 // ---------------------------------------------------------------------------
@@ -312,6 +336,9 @@ data class Settings(
     }
 
     fun withOnlineLimit(limit: Int): Settings = copy(onlineLimit = clampOnlineLimit(limit))
+
+    /** Persist a custom download directory (empty restores the platform default). */
+    fun withDownloadDir(dir: String): Settings = copy(downloadDir = dir.trim())
 
     fun dsp(): DspSettings = DspSettings(eqEnabled, eqPreset, eqGainsDb, loudnessEnabled)
 

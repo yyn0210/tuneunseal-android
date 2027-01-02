@@ -27,6 +27,9 @@ internal object TagWriter {
     fun isWritableExtension(ext: String): Boolean =
         ext.lowercase(Locale.ROOT).trimStart('.') in WRITABLE_EXTENSIONS
 
+    /** A validated cover image to embed (desktop `CoverImage`). */
+    internal data class CoverData(val bytes: ByteArray, val mime: String)
+
     fun apply(bytes: ByteArray, ext: String, edit: TrackTagEdit): ByteArray {
         val normalized = ext.lowercase(Locale.ROOT).trimStart('.')
         return when (normalized) {
@@ -36,6 +39,44 @@ internal object TagWriter {
             "m4a", "mp4" -> applyMp4(bytes, edit)
             "ogg", "oga" -> applyOgg(bytes, edit)
             else -> throw TagWriteException("该音频格式不支持写入标签")
+        }
+    }
+
+    /**
+     * Replace the front-cover picture in [bytes] for M5 online downloads
+     * (desktop `cover.rs::embed_cover_in_file` parity). Text tags are preserved.
+     */
+    fun applyCover(bytes: ByteArray, ext: String, cover: CoverData): ByteArray {
+        val normalized = ext.lowercase(Locale.ROOT).trimStart('.')
+        if (normalized !in WRITABLE_EXTENSIONS) {
+            throw TagWriteException("该音频格式不支持写入封面")
+        }
+        val parsed = TagReader.read(bytes, normalized)
+            ?: throw TagWriteException("读取音频标签失败：无法识别音频容器")
+        val edit = TrackTagEdit(
+            title = parsed.title ?: "",
+            artist = parsed.artist ?: "",
+            album = parsed.album ?: "",
+            lyrics = parsed.lyrics ?: "",
+        )
+        return when (normalized) {
+            "mp3" -> applyMp3(bytes, edit, cover)
+            "flac" -> applyFlac(bytes, edit, cover)
+            "wav" -> applyWav(bytes, edit, cover)
+            "m4a", "mp4" -> applyMp4(bytes, edit, cover)
+            "ogg", "oga" -> applyOgg(bytes, edit, cover)
+            else -> throw TagWriteException("该音频格式不支持写入封面")
+        }
+    }
+
+    /** Re-read written bytes and confirm exactly one matching cover picture. */
+    fun verifyCover(bytes: ByteArray, ext: String, cover: CoverData) {
+        val parsed = TagReader.read(bytes, ext)
+            ?: throw TagWriteException("校验封面失败：未找到音频标签")
+        val got = parsed.coverBytes
+            ?: throw TagWriteException("校验封面失败：未找到已嵌入的封面")
+        if (!got.contentEquals(cover.bytes)) {
+            throw TagWriteException("校验封面失败：嵌入的封面数据不一致")
         }
     }
 
@@ -61,7 +102,7 @@ internal object TagWriter {
     // MP3
     // -----------------------------------------------------------------------
 
-    private fun applyMp3(bytes: ByteArray, edit: TrackTagEdit): ByteArray {
+    private fun applyMp3(bytes: ByteArray, edit: TrackTagEdit, coverOverride: CoverData? = null): ByteArray {
         val oldTagLen = Id3.tagLength(bytes)
         val audioStart = if (oldTagLen > 0) minOf(oldTagLen, bytes.size) else 0
         if (oldTagLen == 0 && !hasMpegFrame(bytes, 0)) {
@@ -73,7 +114,12 @@ internal object TagWriter {
         } else {
             emptyList()
         }
-        val tag = Id3.buildV23(edit, oldFields?.coverBytes, oldFields?.coverMime, preserved)
+        val tag = Id3.buildV23(
+            edit,
+            coverOverride?.bytes ?: oldFields?.coverBytes,
+            coverOverride?.mime ?: oldFields?.coverMime,
+            preserved,
+        )
         val audio = if (audioStart < bytes.size) bytes.copyOfRange(audioStart, bytes.size) else ByteArray(0)
         val out = ByteArray(tag.size + audio.size)
         System.arraycopy(tag, 0, out, 0, tag.size)
@@ -132,19 +178,54 @@ internal object TagWriter {
         return VorbisComment(vendor, entries)
     }
 
-    private fun rebuildCommentEntries(existing: List<String>, edit: TrackTagEdit): List<String> {
+    private fun rebuildCommentEntries(
+        existing: List<String>,
+        edit: TrackTagEdit,
+        cover: CoverData? = null,
+    ): List<String> {
         val kept = existing.filter { entry ->
             val eq = entry.indexOf('=')
             if (eq <= 0) return@filter false
-            entry.substring(0, eq).uppercase(Locale.ROOT) !in MANAGED_COMMENT_KEYS
+            val key = entry.substring(0, eq).uppercase(Locale.ROOT)
+            if (key in MANAGED_COMMENT_KEYS) return@filter false
+            if (cover != null && key == "METADATA_BLOCK_PICTURE") return@filter false
+            true
         }
-        val out = ArrayList<String>(kept.size + 4)
+        val out = ArrayList<String>(kept.size + 5)
         out.addAll(kept)
         out.add("TITLE=${edit.title}")
         if (edit.artist.isNotEmpty()) out.add("ARTIST=${edit.artist}")
         if (edit.album.isNotEmpty()) out.add("ALBUM=${edit.album}")
         if (edit.lyrics.isNotEmpty()) out.add("LYRICS=${edit.lyrics}")
+        if (cover != null) {
+            val picture = encodeFlacPictureBlock(cover)
+            out.add("METADATA_BLOCK_PICTURE=" + java.util.Base64.getEncoder().encodeToString(picture))
+        }
         return out
+    }
+
+    /** FLAC PICTURE block body (also base64-encoded for Ogg METADATA_BLOCK_PICTURE). */
+    private fun encodeFlacPictureBlock(cover: CoverData): ByteArray {
+        val out = ByteArrayOutputStream()
+        writeU32be(out, 3L) // front cover
+        val mime = cover.mime.toByteArray(StandardCharsets.ISO_8859_1)
+        writeU32be(out, mime.size.toLong())
+        out.write(mime)
+        writeU32be(out, 0L) // empty description
+        writeU32be(out, 0L) // width
+        writeU32be(out, 0L) // height
+        writeU32be(out, 0L) // depth
+        writeU32be(out, 0L) // colors
+        writeU32be(out, cover.bytes.size.toLong())
+        out.write(cover.bytes)
+        return out.toByteArray()
+    }
+
+    private fun writeU32be(out: ByteArrayOutputStream, value: Long) {
+        out.write(((value ushr 24) and 0xFF).toInt())
+        out.write(((value ushr 16) and 0xFF).toInt())
+        out.write(((value ushr 8) and 0xFF).toInt())
+        out.write((value and 0xFF).toInt())
     }
 
     private fun encodeVorbisCommentBlock(vendor: String, entries: List<String>): ByteArray {
@@ -165,7 +246,7 @@ internal object TagWriter {
     // FLAC
     // -----------------------------------------------------------------------
 
-    private fun applyFlac(bytes: ByteArray, edit: TrackTagEdit): ByteArray {
+    private fun applyFlac(bytes: ByteArray, edit: TrackTagEdit, coverOverride: CoverData? = null): ByteArray {
         var flacPos = 0
         val id3Len = Id3.tagLength(bytes)
         if (id3Len > 0) flacPos = minOf(id3Len, bytes.size)
@@ -187,7 +268,9 @@ internal object TagWriter {
                 throw TagWriteException("读取音频标签失败：FLAC 元数据块损坏")
             }
             if (type == 0) sawStreamInfo = true
-            if (type != 4) {
+            if (coverOverride != null && type == 6) {
+                // replaced below
+            } else if (type != 4) {
                 blocks.add(type to bytes.copyOfRange(bodyStart, bodyEnd))
             }
             pos = bodyEnd
@@ -218,9 +301,10 @@ internal object TagWriter {
             }
         }
         val vendor = oldComment?.vendor?.ifEmpty { null } ?: "TuneUnseal"
-        val entries = rebuildCommentEntries(oldComment?.entries ?: emptyList(), edit)
+        val entries = rebuildCommentEntries(oldComment?.entries ?: emptyList(), edit, coverOverride)
         val commentBytes = encodeVorbisCommentBlock(vendor, entries)
         blocks.add(4 to commentBytes)
+        if (coverOverride != null) blocks.add(6 to encodeFlacPictureBlock(coverOverride))
 
         val out = ByteArrayOutputStream()
         if (flacPos > 0) out.write(bytes, 0, flacPos)
@@ -242,7 +326,7 @@ internal object TagWriter {
     // WAV
     // -----------------------------------------------------------------------
 
-    private fun applyWav(bytes: ByteArray, edit: TrackTagEdit): ByteArray {
+    private fun applyWav(bytes: ByteArray, edit: TrackTagEdit, coverOverride: CoverData? = null): ByteArray {
         if (bytes.size < 12 || bytes.ascii(0, 4) != "RIFF" || bytes.ascii(8, 4) != "WAVE") {
             throw TagWriteException("读取音频标签失败：无法识别音频容器")
         }
@@ -276,7 +360,14 @@ internal object TagWriter {
             if (next <= pos || next > bytes.size) break
             pos = next.toInt()
         }
-        chunks.add("id3 " to Id3.buildV23(edit, oldCover, oldCoverMime, preservedFrames))
+        chunks.add(
+            "id3 " to Id3.buildV23(
+                edit,
+                coverOverride?.bytes ?: oldCover,
+                coverOverride?.mime ?: oldCoverMime,
+                preservedFrames,
+            ),
+        )
 
         val body = ByteArrayOutputStream()
         for ((id, data) in chunks) {
@@ -360,21 +451,34 @@ internal object TagWriter {
     private fun makeMp4TextItem(key: String, text: String): ByteArray =
         makeBox(key, makeMp4DataBox(1, text.toByteArray(StandardCharsets.UTF_8)))
 
-    private val MANAGED_MP4_ITEMS = setOf("\u00A9nam", "\u00A9ART", "\u00A9alb", "\u00A9lyr")
+    private val MANAGED_MP4_ITEMS = setOf("\u00A9nam", "\u00A9ART", "\u00A9alb", "\u00A9lyr", "covr")
 
-    private fun rebuildIlst(existing: List<RawBox>, edit: TrackTagEdit): ByteArray {
+    private fun rebuildIlst(
+        existing: List<RawBox>,
+        edit: TrackTagEdit,
+        coverOverride: CoverData? = null,
+    ): ByteArray {
         val parts = ArrayList<ByteArray>()
         for (item in existing) {
             if (item.type !in MANAGED_MP4_ITEMS) parts.add(item.bytes)
+            else if (item.type == "covr" && coverOverride == null) parts.add(item.bytes)
         }
         parts.add(makeMp4TextItem("\u00A9nam", edit.title))
         if (edit.artist.isNotEmpty()) parts.add(makeMp4TextItem("\u00A9ART", edit.artist))
         if (edit.album.isNotEmpty()) parts.add(makeMp4TextItem("\u00A9alb", edit.album))
         if (edit.lyrics.isNotEmpty()) parts.add(makeMp4TextItem("\u00A9lyr", edit.lyrics))
+        if (coverOverride != null) {
+            val indicator = if (coverOverride.mime.contains("png", ignoreCase = true)) 14 else 13
+            parts.add(makeBox("covr", makeMp4DataBox(indicator, coverOverride.bytes)))
+        }
         return makeBox("ilst", concat(parts))
     }
 
-    private fun rebuildMeta(existing: RawBox?, edit: TrackTagEdit): ByteArray {
+    private fun rebuildMeta(
+        existing: RawBox?,
+        edit: TrackTagEdit,
+        coverOverride: CoverData? = null,
+    ): ByteArray {
         val payload = if (existing != null) boxPayload(existing) else ByteArray(0)
         val childStart = if (existing != null && payload.size >= 4) 4 else 0
         var children = if (existing != null) readRawBoxes(payload, childStart, payload.size) else emptyList()
@@ -391,7 +495,7 @@ internal object TagWriter {
                     sawIlst = true
                     val ilstPayload = boxPayload(child)
                     val items = readRawBoxes(ilstPayload, 0, ilstPayload.size)
-                    parts.add(rebuildIlst(items, edit))
+                    parts.add(rebuildIlst(items, edit, coverOverride))
                 }
                 "hdlr" -> {
                     sawHdlr = true
@@ -408,11 +512,15 @@ internal object TagWriter {
             System.arraycopy(mdir, 0, hdlrPayload, 8, 4)
             parts.add(makeBox("hdlr", hdlrPayload))
         }
-        if (!sawIlst) parts.add(rebuildIlst(emptyList(), edit))
+        if (!sawIlst) parts.add(rebuildIlst(emptyList(), edit, coverOverride))
         return makeBox("meta", concat(parts))
     }
 
-    private fun rebuildUdta(existing: RawBox?, edit: TrackTagEdit): ByteArray {
+    private fun rebuildUdta(
+        existing: RawBox?,
+        edit: TrackTagEdit,
+        coverOverride: CoverData? = null,
+    ): ByteArray {
         val children = if (existing != null) {
             readRawBoxes(boxPayload(existing), 0, boxPayload(existing).size)
         } else {
@@ -423,16 +531,16 @@ internal object TagWriter {
         for (child in children) {
             if (child.type == "meta") {
                 sawMeta = true
-                parts.add(rebuildMeta(child, edit))
+                parts.add(rebuildMeta(child, edit, coverOverride))
             } else {
                 parts.add(child.bytes)
             }
         }
-        if (!sawMeta) parts.add(rebuildMeta(null, edit))
+        if (!sawMeta) parts.add(rebuildMeta(null, edit, coverOverride))
         return makeBox("udta", concat(parts))
     }
 
-    private fun applyMp4(bytes: ByteArray, edit: TrackTagEdit): ByteArray {
+    private fun applyMp4(bytes: ByteArray, edit: TrackTagEdit, coverOverride: CoverData? = null): ByteArray {
         val top = readRawBoxes(bytes, 0, bytes.size)
         if (top.none { it.type == "moov" }) {
             throw TagWriteException("读取音频标签失败：无法识别音频容器")
@@ -477,17 +585,17 @@ internal object TagWriter {
             when (child.type) {
                 "udta" -> {
                     sawUdta = true
-                    parts.add(rebuildUdta(child, edit))
+                    parts.add(rebuildUdta(child, edit, coverOverride))
                 }
                 "meta" -> {
                     sawMeta = true
-                    parts.add(rebuildMeta(child, edit))
+                    parts.add(rebuildMeta(child, edit, coverOverride))
                 }
                 else -> parts.add(child.bytes)
             }
         }
         if (!sawUdta && !sawMeta) {
-            parts.add(rebuildUdta(null, edit))
+            parts.add(rebuildUdta(null, edit, coverOverride))
         }
         val newMoov = makeBox("moov", concat(parts))
 
@@ -604,7 +712,7 @@ internal object TagWriter {
         return pages
     }
 
-    private fun applyOgg(bytes: ByteArray, edit: TrackTagEdit): ByteArray {
+    private fun applyOgg(bytes: ByteArray, edit: TrackTagEdit, coverOverride: CoverData? = null): ByteArray {
         val pages = parseOggHeaders(bytes)
         if (pages.isEmpty()) throw TagWriteException("读取音频标签失败：无法识别音频容器")
         val serial = pages.first().serial
@@ -686,7 +794,7 @@ internal object TagWriter {
         val oldComment = parseVorbisCommentBlock(comment, prefixLen, commentEnd)
             ?: throw TagWriteException("读取音频标签失败：Ogg 头信息不完整")
         val vendor = oldComment.vendor.ifEmpty { "TuneUnseal" }
-        val entries = rebuildCommentEntries(oldComment.entries, edit)
+        val entries = rebuildCommentEntries(oldComment.entries, edit, coverOverride)
         val commentBlock = encodeVorbisCommentBlock(vendor, entries)
         val newComment = ByteArrayOutputStream()
         newComment.write(comment, 0, prefixLen)

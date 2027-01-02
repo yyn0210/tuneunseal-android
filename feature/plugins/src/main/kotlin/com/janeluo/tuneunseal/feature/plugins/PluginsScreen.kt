@@ -113,6 +113,7 @@ fun PluginsScreen(
     manager: PluginManager,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onPluginsChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -173,6 +174,7 @@ fun PluginsScreen(
                 pendingInstall = null
                 message = resources.getString(R.string.plugins_install_success, "${manifest.name} ${manifest.version}")
                 refresh++
+                onPluginsChanged()
             },
             onError = { err -> message = resources.getString(R.string.plugins_install_failed, err) },
         )
@@ -207,6 +209,7 @@ fun PluginsScreen(
                         result.onSuccess {
                             message = resources.getString(R.string.plugins_uninstall_done, displayName)
                             refresh++
+                            onPluginsChanged()
                         }.onFailure { e ->
                             message = e.message ?: e.javaClass.simpleName
                         }
@@ -289,7 +292,10 @@ fun PluginsScreen(
                                     manager = manager,
                                     entry = entry,
                                     revision = refresh,
-                                    onChanged = { refresh++ },
+                                    onChanged = {
+                                        refresh++
+                                        onPluginsChanged()
+                                    },
                                     onMessage = { message = it },
                                     onUninstall = { uninstallTarget = it },
                                 )

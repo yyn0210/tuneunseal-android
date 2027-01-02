@@ -231,6 +231,28 @@ class ModelTest {
         assertFalse(isAbsoluteDownloadDir("Download"))
         assertFalse(isAbsoluteDownloadDir(""))
 
+        // M5: SAF tree URIs are accepted as custom download directories.
+        val treeUri = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FTuneUnseal"
+        assertTrue(isSafTreeUri(treeUri))
+        assertTrue(isAbsoluteDownloadDir(treeUri))
+        assertEquals(treeUri, Settings(downloadDir = "  $treeUri  ").sanitized().downloadDir)
+        assertTrue(Settings().withDownloadDir(treeUri).downloadDir == treeUri)
+        assertEquals("", Settings().withDownloadDir("  ").downloadDir)
+        assertTrue(Settings(downloadDir = treeUri).withDownloadDir("").downloadDir.isEmpty())
+
+        assertFalse(isSafTreeUri(""))
+        assertFalse(isSafTreeUri("content://"))
+        assertFalse(isSafTreeUri("content://authority/"))
+        assertFalse(isSafTreeUri("content://authority/tree/"))
+        assertFalse(isSafTreeUri("content:///tree/primary%3ADownload"))
+        assertFalse(isSafTreeUri("https://example.com/tree/primary"))
+        assertFalse(isSafTreeUri("content://authority/tree/primary%3ADownload?x=1"))
+        assertFalse(isSafTreeUri("content://authority/tree/primary%3ADownload#f"))
+        assertFalse(isSafTreeUri("content://authority/tree/.."))
+        assertFalse(isSafTreeUri("content://authority/tree/primary bad"))
+        assertFalse(isSafTreeUri("content://authority/document/primary%3ADownload%2FTuneUnseal"))
+        assertFalse(isAbsoluteDownloadDir("content://authority/tree/"))
+
         // Disabled plugins: trim, drop invalid IDs, sort and deduplicate.
         val plugins = Settings(
             disabledPlugins = listOf(" beta.two ", "alpha.one", "INVALID", "alpha.one", "a"),

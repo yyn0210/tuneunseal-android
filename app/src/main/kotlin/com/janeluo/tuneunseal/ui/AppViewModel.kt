@@ -142,6 +142,10 @@ class AppViewModel(
     val pluginPrompter: com.janeluo.tuneunseal.feature.plugins.PluginPermissionPromptController
         get() = pluginHostBinding.prompter
 
+    /** M5 process-wide online search/cache/download coordinator. */
+    private val onlineCoordinator = com.janeluo.tuneunseal.online.OnlineHost.get(application)
+    val online: StateFlow<com.janeluo.tuneunseal.feature.online.OnlineUiState> get() = onlineCoordinator.state
+
     private val tagSaveCoordinator = TagSaveCoordinator(
         editTags = { trackId, edit -> gateway.editTags(trackId, edit) },
         refreshLibrary = { loadNow() },
@@ -855,6 +859,44 @@ class AppViewModel(
             _state.update { it.copy(tagSaveError = null) }
         }
     }
+
+    // -----------------------------------------------------------------------
+    // Online search / playback cache / downloads (M5)
+    // -----------------------------------------------------------------------
+
+    fun refreshOnlineSources() = onlineCoordinator.refreshSources()
+
+    fun setOnlineQuery(query: String) = onlineCoordinator.setQuery(query)
+
+    fun setOnlineFilter(filter: String) = onlineCoordinator.setFilter(filter)
+
+    fun setOnlineShowHidden(show: Boolean) = onlineCoordinator.setShowHidden(show)
+
+    fun toggleOnlineSelection(track: com.janeluo.tuneunseal.online.OnlineTrack) =
+        onlineCoordinator.toggleSelect(track)
+
+    fun toggleOnlineSelectAll(select: Boolean) = onlineCoordinator.toggleSelectAll(select)
+
+    fun searchOnline() = onlineCoordinator.search()
+
+    fun playOnline(track: com.janeluo.tuneunseal.online.OnlineTrack) = onlineCoordinator.play(track)
+
+    fun downloadOnline(track: com.janeluo.tuneunseal.online.OnlineTrack) =
+        onlineCoordinator.downloadSingle(track)
+
+    fun downloadOnlineBatch(tracks: List<com.janeluo.tuneunseal.online.OnlineTrack>) =
+        onlineCoordinator.downloadBatch(tracks)
+
+    fun toggleOnlineSource(sourceId: String, selected: Boolean) =
+        onlineCoordinator.toggleSource(sourceId, selected)
+
+    fun selectAllOnlineSources(select: Boolean) = onlineCoordinator.selectAllSources(select)
+
+    fun setOnlineLimit(limit: Int) = onlineCoordinator.setLimit(limit)
+
+    fun setOnlineDownloadDir(treeUri: String) = onlineCoordinator.setDownloadDir(treeUri)
+
+    fun restoreDefaultOnlineDownloadDir() = onlineCoordinator.setDownloadDir("")
 
     companion object {
         fun factory(

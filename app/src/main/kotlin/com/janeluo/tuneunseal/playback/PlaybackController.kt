@@ -95,6 +95,10 @@ class PlaybackController private constructor(
     private val _dsp = MutableStateFlow(Settings().dsp())
     val dsp: StateFlow<DspSettings> = _dsp.asStateFlow()
 
+    /** Latest persisted settings snapshot (online sources/limit/download dir etc.). */
+    private val _settings = MutableStateFlow(Settings())
+    val settings: StateFlow<Settings> = _settings.asStateFlow()
+
     /** Per-track lyric offsets in ms (`lyric_offsets.json`), non-zero only. */
     private val _lyricOffsets = MutableStateFlow<Map<String, Long>>(emptyMap())
     val lyricOffsets: StateFlow<Map<String, Long>> = _lyricOffsets.asStateFlow()
@@ -109,6 +113,7 @@ class PlaybackController private constructor(
         io = ThreadSerialIoExecutor("tuneunseal-playback-io"),
         postToMain = { task -> mainHandler.post(task) },
         onHistoryChanged = { _historyEvents.tryEmit(Unit) },
+        onSettingsChanged = { next -> _settings.value = next },
         onError = { operation, error ->
             Log.w(TAG, "Playback storage $operation failed", error)
         },
@@ -255,6 +260,23 @@ class PlaybackController private constructor(
         // Read-modify-write is serialized on the storage IO executor; settings
         // persistence failures are logged there and must never crash playback.
         storage.updateSettings(transform)
+    }
+
+    /**
+     * Updates persisted settings through the same serialized read-modify-write
+     * pipeline as playback preferences (M5 online sources/limit/download dir).
+     * [onSaved] runs on the main thread after the write was attempted.
+     */
+    fun updateSettings(transform: (Settings) -> Settings, onSaved: (Settings) -> Unit = {}) {
+        storage.updateSettings(transform, onSaved)
+    }
+
+    /**
+     * Like [updateSettings] but reloads persisted settings first (M5 online
+     * selection/limit/download dir) so plugin enable state is never clobbered.
+     */
+    fun updateSettingsFresh(transform: (Settings) -> Settings, onSaved: (Settings) -> Unit = {}) {
+        storage.updateSettingsFresh(transform, onSaved)
     }
 
     private fun noteUserInteraction() {
