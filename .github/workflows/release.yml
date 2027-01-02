@@ -1,12 +1,16 @@
 name: Release
 
-# Manual-only release workflow (plan §5.8): tags never trigger a release
-# automatically. A maintainer creates the tag on main and explicitly dispatches
-# this workflow, which is the human approval for publishing. The `release`
-# environment is referenced so extra protection rules (required reviewers) can
-# be added in repository settings without editing this file; when no protection
-# rules are configured the job runs normally.
+# Tag-push release workflow (project owner decision 2027-01-02: listen to tag
+# pushes): pushing a vX.Y.Z tag automatically builds and publishes the GitHub
+# Release. workflow_dispatch with an explicit tag is kept as a manual re-run
+# entry point; an already existing Release for the same tag fails closed and is
+# never overwritten. The `release` environment must not carry protection rules
+# (required reviewers / deployment branch restrictions) that would block tag
+# push publishing; when no protection rules are configured it runs normally.
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
@@ -34,7 +38,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -42,37 +46,59 @@ jobs:
     name: Build, verify and publish release
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Keep this environment free of approval/branch protection rules: tag pushes
+    # must publish automatically without waiting for a manual environment gate.
     environment: release
     permissions:
       contents: write
     steps:
-      - name: Validate dispatch inputs
+      - name: Resolve and validate release tag
         env:
-          TAG: ${{ inputs.tag }}
-          VERSION_CODE: ${{ inputs.version_code }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG:-}"
+            ORIGIN="workflow_dispatch input"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if ! [[ "${GITHUB_REF:-}" =~ ^refs/tags/ ]]; then
+              echo "::error::Push event ref '${GITHUB_REF:-}' is not a tag ref"
+              exit 1
+            fi
+            TAG="$REF_NAME"
+            ORIGIN="tag push"
+          else
+            echo "::error::Unsupported event '${EVENT_NAME}'"
+            exit 1
+          fi
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Invalid tag '${TAG}': expected vMAJOR.MINOR.PATCH (e.g. v0.1.0)"
             exit 1
           fi
+          VERSION_CODE="${INPUT_VERSION_CODE:-1}"
           if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::Invalid version_code '${VERSION_CODE}': expected a positive integer"
             exit 1
           fi
-          echo "Dispatch inputs: tag=${TAG}, versionName=${TAG#v}, versionCode=${VERSION_CODE}"
+          VERSION="${TAG#v}"
+          {
+            echo "TAG=${TAG}"
+            echo "RELEASE_VERSION=${VERSION}"
+            echo "RELEASE_VERSION_CODE=${VERSION_CODE}"
+          } >> "$GITHUB_ENV"
+          echo "Release trigger=${ORIGIN} (event=${EVENT_NAME}): tag=${TAG}, versionName=${VERSION}, versionCode=${VERSION_CODE}"
 
       - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Verify tag exists on main and matches checked-out HEAD
-        env:
-          TAG: ${{ inputs.tag }}
-          VERSION_CODE: ${{ inputs.version_code }}
         run: |
           set -euo pipefail
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -94,19 +120,13 @@ jobs:
             echo "::error::Tag ${TAG} (${TAG_COMMIT}) is not an ancestor of origin/main"
             exit 1
           fi
-          VERSION="${TAG#v}"
           NOTES_FILE="docs/release-notes-${TAG}.md"
           if [ ! -f "$NOTES_FILE" ]; then
             echo "::error::Missing release notes file ${NOTES_FILE} for tag ${TAG}"
             exit 1
           fi
-          {
-            echo "TAG=${TAG}"
-            echo "RELEASE_VERSION=${VERSION}"
-            echo "RELEASE_VERSION_CODE=${VERSION_CODE}"
-            echo "RELEASE_NOTES_FILE=${NOTES_FILE}"
-          } >> "$GITHUB_ENV"
-          echo "Verified tag ${TAG} at ${TAG_COMMIT}: versionName=${VERSION}, versionCode=${VERSION_CODE}, notes=${NOTES_FILE}"
+          echo "RELEASE_NOTES_FILE=${NOTES_FILE}" >> "$GITHUB_ENV"
+          echo "Verified tag ${TAG} at ${TAG_COMMIT}: versionName=${RELEASE_VERSION}, versionCode=${RELEASE_VERSION_CODE}, notes=${NOTES_FILE}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

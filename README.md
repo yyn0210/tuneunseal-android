@@ -13,7 +13,8 @@ page; and M4 `.tupkg` validation/installation, Chicory 1.7.5 ABI v2 runtime, the
 (http/log/config/secret/file), permissions/audit/config persistence, declarative Compose plugin UI,
 and the plugin management page. Online search/5-plugin integration/downloads (M5), auto-update v2
 (M6) and legal/final acceptance (M7) are not implemented yet. Release engineering currently provides
-the manual-dispatch GitHub Release workflow (`.github/workflows/release.yml`) used for v0.1.0; see
+the tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: ['v*']` with a
+`workflow_dispatch` manual re-run) used for v0.1.0; see
 [`docs/release-process.md`](docs/release-process.md).
 
 ## Status and scope (M0 + M1 + M2 + M3 + M4)
@@ -236,10 +237,12 @@ the manual-dispatch GitHub Release workflow (`.github/workflows/release.yml`) us
   entry, en/zh, compact/wide) used the same isolated AVD.
 - **Release builds** are **unsigned by default** (no keystore exists in the repo or CI); optional
   release signing can be enabled only through GitHub Actions Secrets, and `AUTO_INSTALL_ENABLED=false`
-- Release workflow: `.github/workflows/release.yml` is manual-only (`workflow_dispatch`, no tag
-  auto-publish); it verifies the tag is on `origin/main`, runs the quality gates, builds release and
-  debug APKs with the tag version, publishes the GitHub Release and always attaches a debug-signed
-  preview APK. See [`docs/release-process.md`](docs/release-process.md) and
+- Release workflow: `.github/workflows/release.yml` is triggered by pushing a `v*` tag (and keeps
+  `workflow_dispatch` as a manual re-run entry); pushing `vX.Y.Z` builds and publishes the GitHub
+  Release automatically, while an existing Release for the same tag fails closed. It verifies the tag
+  format, that the tag commit is on `origin/main`, runs the quality gates, builds release and debug
+  APKs with the tag version, publishes the GitHub Release and always attaches a debug-signed preview
+  APK. See [`docs/release-process.md`](docs/release-process.md) and
   [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md)
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and
   its regression tests (read-only permissions; unchanged by the release workflow)
@@ -312,8 +315,8 @@ docs/adr/                    Architecture decision records
 docs/m2-design-spec.md       M2 design and behavior specification
 docs/m3-design-spec.md       M3 lyrics/DSP/spectrum design and behavior specification
 docs/m4-design-spec.md       M4 plugin host v2 and plugin management design and behavior specification
-docs/release-process.md      Manual GitHub Release runbook, signing secrets and post-release checks
-docs/release-notes-v0.1.0.md Release notes used by the manual release workflow for v0.1.0
+docs/release-process.md      Tag-push GitHub Release runbook, signing secrets and post-release checks
+docs/release-notes-v0.1.0.md Release notes used by the tag-push release workflow for v0.1.0
 docs/spikes/                 Recorded generic spike conclusions
 docs/parity-differences.md   Desktop v0.6.1 vs Android differences and test parity
 ```
@@ -372,13 +375,15 @@ logged, uploaded as artifacts or attached to a Release. The GitHub Actions Secre
 workflow are `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and
 `RELEASE_KEY_PASSWORD` (all four enable signing).
 
-Release builds are published only by manually dispatching `.github/workflows/release.yml` for a tag
-that already exists on `origin/main` (there is no tag/push trigger). Version names/codes are overridden
-with `-PversionName=X.Y.Z -PversionCode=<n>`; debug builds keep the `-debug` suffix (e.g.
-`0.1.0-debug`). The workflow always attaches a debug-signed preview APK for installable previews; see
-[`docs/release-process.md`](docs/release-process.md) for the full runbook, secret rotation/cleanup and
-post-release verification, and [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md) for the
-v0.1.0 asset list and scope.
+Release builds are published by pushing a `vX.Y.Z` tag that exists on `origin/main` to
+`.github/workflows/release.yml` (`push: tags: ['v*']`); pushing the tag automatically builds and
+creates the GitHub Release. `workflow_dispatch` with an explicit `tag` input remains as a manual
+re-run entry, and an already existing Release for the same tag fails closed (never overwritten).
+Version names/codes are overridden with `-PversionName=X.Y.Z -PversionCode=<n>`; debug builds keep the
+`-debug` suffix (e.g. `0.1.0-debug`). The workflow always attaches a debug-signed preview APK for
+installable previews; see [`docs/release-process.md`](docs/release-process.md) for the full runbook
+(tag push trigger, v0.1.0 baseline excluding M5, secret rotation/cleanup and post-release verification),
+and [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md) for the v0.1.0 asset list and scope.
 
 ## M1-A persistent core
 

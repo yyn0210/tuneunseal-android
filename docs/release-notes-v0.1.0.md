@@ -8,7 +8,7 @@ TuneUnseal Android 的第一个公开预览版本（v0.1.0）。本版本面向�
 - `versionName`：`0.1.0`（debug 预览包为 `0.1.0-debug`），`versionCode`：`1`
 - 设备范围：Android 9+（`minSdk 28`）；`targetSdk 36`、`compileSdk 36`；arm64-v8a 真机与 x86_64 模拟器
 - 构建工具链：JDK 17、Gradle 8.14.3、Android Gradle Plugin 8.13.2、Kotlin 2.2.21
-- Release 构建通过手动触发的 `.github/workflows/release.yml` 在对应 tag 上构建；不配置 `push`/`tags` 自动发布
+- Release 构建由 `.github/workflows/release.yml` 在推送 `v*` tag（`push: tags: ['v*']`）时自动触发；保留 `workflow_dispatch` 作为手动重跑入口，同一 tag 的 Release 已存在时 fail-closed（不覆盖）
 
 ## 已包含的功能（M0–M4）
 
@@ -21,7 +21,7 @@ TuneUnseal Android 的第一个公开预览版本（v0.1.0）。本版本面向�
 ## 本版本尚未包含
 
 - **M5（未包含）**：在线搜索编排、5 个音源插件联调、播放缓存与下载，以及对应的 UI/设置项均不在 v0.1.0 中。
-- **M6 自动更新 v2（未包含）**：`core/update` 与更新 UI 尚未实现；本版本只包含手动触发发布的 Release workflow，不包含应用内自动更新。
+- **M6 自动更新 v2（未包含）**：`core/update` 与更新 UI 尚未实现；本版本只包含由 tag 推送触发发布的 Release workflow，不包含应用内自动更新。
 - **M7（未完成）**：法律文档首启确认流程、真机全量验收与 RC 未完成；部分法律文档仍带 `TODO(Android)` 附录，最终法律审阅待 M7。
 - M4 真机（arm64 物理设备）插件运行复测仍待 M7；离线 JVM 测试使用合成 wasm 夹具。
 
@@ -62,7 +62,7 @@ shasum -a 256 -c SHA256SUMS.txt
 Get-FileHash -Algorithm SHA256 .\tuneunseal-v0.1.0-debug.apk
 ```
 
-发布 workflow 在创建 Release 前会核对 APK 的 `versionName`/`versionCode` 与 tag 一致，并在配置签名时用 `apksigner verify --verbose --print-certs` 校验 APK、用 `jarsigner -verify` 校验 AAB。
+发布 workflow 在创建 Release 前会核对 APK 的 `versionName`/`versionCode` 与 tag 一致，并在配置签名时用 `apksigner verify --verbose --print-certs` 校验 APK、用 `jarsigner -verify` + `META-INF` 签名块校验 AAB；若同一 tag 的 Release 已存在则 fail-closed 失败。
 
 ## 权限清单
 
