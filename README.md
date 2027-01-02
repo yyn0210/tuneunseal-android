@@ -11,8 +11,11 @@ Settings pages; M3 LRC lyrics and offsets, full-screen immersive lyrics page, 10
 presets/loudness levelling on a Media3 `AudioProcessor` chain, 32-band PCM spectrum, and the Equalizer
 page; and M4 `.tupkg` validation/installation, Chicory 1.7.5 ABI v2 runtime, the five host functions
 (http/log/config/secret/file), permissions/audit/config persistence, declarative Compose plugin UI,
-and the plugin management page. Online search/5-plugin integration/downloads (M5), auto-update v2 and
-release engineering (M6), and legal/final acceptance (M7) are not implemented yet.
+and the plugin management page. Online search/5-plugin integration/downloads (M5), auto-update v2
+(M6) and legal/final acceptance (M7) are not implemented yet. Release engineering currently provides
+the tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: ['v*']` with a
+`workflow_dispatch` manual re-run) used for v0.1.0; see
+[`docs/release-process.md`](docs/release-process.md).
 
 ## Status and scope (M0 + M1 + M2 + M3 + M4)
 
@@ -232,9 +235,17 @@ release engineering (M6), and legal/final acceptance (M7) are not implemented ye
   committed or attached). Emulator verification for M3 (Player spectrum, immersive lyrics + offset
   persistence + track-switch refresh, Equalizer presets/sliders/dialog/loudness/reset, Settings
   entry, en/zh, compact/wide) used the same isolated AVD.
-- **Release builds** are **unsigned** (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
+- **Release builds** are **unsigned by default** (no keystore exists in the repo or CI); optional
+  release signing can be enabled only through GitHub Actions Secrets, and `AUTO_INSTALL_ENABLED=false`
+- Release workflow: `.github/workflows/release.yml` is triggered by pushing a `v*` tag (and keeps
+  `workflow_dispatch` as a manual re-run entry); pushing `vX.Y.Z` builds and publishes the GitHub
+  Release automatically, while an existing Release for the same tag fails closed. It verifies the tag
+  format, that the tag commit is on `origin/main`, runs the quality gates, builds release and debug
+  APKs with the tag version, publishes the GitHub Release and always attaches a debug-signed preview
+  APK. See [`docs/release-process.md`](docs/release-process.md) and
+  [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md)
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and
-  its regression tests
+  its regression tests (read-only permissions; unchanged by the release workflow)
 - Spike report (generic public conclusions): [`docs/spikes/0001-chicory-art.md`](docs/spikes/0001-chicory-art.md)
 
 ### Device range and known limitations
@@ -304,6 +315,8 @@ docs/adr/                    Architecture decision records
 docs/m2-design-spec.md       M2 design and behavior specification
 docs/m3-design-spec.md       M3 lyrics/DSP/spectrum design and behavior specification
 docs/m4-design-spec.md       M4 plugin host v2 and plugin management design and behavior specification
+docs/release-process.md      Tag-push GitHub Release runbook, signing secrets and post-release checks
+docs/release-notes-v0.1.0.md Release notes used by the tag-push release workflow for v0.1.0
 docs/spikes/                 Recorded generic spike conclusions
 docs/parity-differences.md   Desktop v0.6.1 vs Android differences and test parity
 ```
@@ -317,9 +330,14 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
 ./gradlew testDebugUnitTest           # JVM unit tests (all modules; 517 total)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 43 warnings = :app 11, core:designsystem 31, feature:settings 1)
-./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
+./gradlew :app:assembleRelease        # release APK (unsigned unless signing inputs are set; R8 minified + resource shrinking)
+./gradlew :app:bundleRelease          # release AAB (same signing rules)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
 ./gradlew clean assembleDebug testDebugUnitTest lintDebug sbom
+
+# Release-style build for a tag (versionName/versionCode overrides; defaults stay 0.1.0-dev / 1)
+./gradlew :app:assembleRelease :app:bundleRelease :app:assembleDebug \
+  -PversionName=0.1.0 -PversionCode=1 --console=plain
 ```
 
 Compliance checks:
@@ -333,10 +351,39 @@ python tools/sensitive_scan.py                        # fail closed on artifacts
 
 ### Release signing
 
-M0 intentionally has no release signing configuration and no keystore. `:app:assembleRelease` produces
-`app/build/outputs/apk/release/app-release-unsigned.apk` for local size measurement only; it is **not a
-distributable build**. `AppConfig.AUTO_INSTALL_ENABLED` is `false` until signing/key custody is settled
-(D8, M6/M7).
+By default the repository still has **no keystore and no default signing configuration**.
+`:app:assembleRelease` produces `app/build/outputs/apk/release/app-release-unsigned.apk` (and
+`:app:bundleRelease` an unsigned AAB); that APK is **not installable** and is only for local size/content
+checks. `AppConfig.AUTO_INSTALL_ENABLED` remains `false`.
+
+Release signing is **optional** and enabled only when all four inputs are present, via environment
+variables (used by `.github/workflows/release.yml`, where the keystore is decoded from GitHub Secrets
+into `$RUNNER_TEMP` at runtime) or matching Gradle properties:
+
+| Environment variable | Gradle property | Meaning |
+| --- | --- | --- |
+| `TUNEUNSEAL_RELEASE_KEYSTORE` | `tuneunsealReleaseKeystore` | Path to the keystore file (never inside the repo) |
+| `TUNEUNSEAL_RELEASE_KEYSTORE_PASSWORD` | `tuneunsealReleaseKeystorePassword` | Keystore password |
+| `TUNEUNSEAL_RELEASE_KEY_ALIAS` | `tuneunsealReleaseKeyAlias` | Key alias |
+| `TUNEUNSEAL_RELEASE_KEY_PASSWORD` | `tuneunsealReleaseKeyPassword` | Key password |
+
+When all four are set, the `release` build type gets a release signing config and produces
+`app-release.apk` / `app-release.aab`; with none set it stays unsigned; a local Gradle build with only
+some set fails closed. In the release workflow, missing or incomplete GitHub Actions Secrets leave the
+release unsigned (incomplete secrets also emit a warning). Secrets/keystores are never committed,
+logged, uploaded as artifacts or attached to a Release. The GitHub Actions Secrets names used by the
+workflow are `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and
+`RELEASE_KEY_PASSWORD` (all four enable signing).
+
+Release builds are published by pushing a `vX.Y.Z` tag that exists on `origin/main` to
+`.github/workflows/release.yml` (`push: tags: ['v*']`); pushing the tag automatically builds and
+creates the GitHub Release. `workflow_dispatch` with an explicit `tag` input remains as a manual
+re-run entry, and an already existing Release for the same tag fails closed (never overwritten).
+Version names/codes are overridden with `-PversionName=X.Y.Z -PversionCode=<n>`; debug builds keep the
+`-debug` suffix (e.g. `0.1.0-debug`). The workflow always attaches a debug-signed preview APK for
+installable previews; see [`docs/release-process.md`](docs/release-process.md) for the full runbook
+(tag push trigger, v0.1.0 baseline excluding M5, secret rotation/cleanup and post-release verification),
+and [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md) for the v0.1.0 asset list and scope.
 
 ## M1-A persistent core
 
