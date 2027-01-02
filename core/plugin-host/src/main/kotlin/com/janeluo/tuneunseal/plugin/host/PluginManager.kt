@@ -106,7 +106,31 @@ class PluginManager(
     val vault: PluginSecretVault = PluginSecretVault(store.dataDir, cipher)
     private val pluginsDir: File = File(store.dataDir, "plugins")
     private val runtimes = ConcurrentHashMap<String, ChicoryPluginRuntime>()
+    private val entryCache = ConcurrentHashMap<String, CachedEntry>()
     private val lock = Any()
+
+    private data class CachedEntry(val fingerprint: String, val entry: InstalledPlugin)
+
+    private fun invalidate(dirName: String) {
+        entryCache.remove(dirName)
+        runtimes.remove(dirName)
+    }
+
+    /**
+     * Cheap stat-based fingerprint of a plugin directory's root files. Installed
+     * packages only contain root-level files; any content replacement changes
+     * the entry's mtime/size and invalidates the manifest/wasm cache.
+     */
+    private fun dirFingerprint(dir: File): String {
+        val files = dir.listFiles()?.sortedBy { it.name } ?: return "missing"
+        return buildString {
+            append(dir.lastModified()).append('|')
+            for (f in files) {
+                append(f.name).append(':').append(f.isFile).append(':')
+                    .append(f.length()).append(':').append(f.lastModified()).append('|')
+            }
+        }
+    }
 
     fun pluginsDir(): File = pluginsDir
 
@@ -118,7 +142,12 @@ class PluginManager(
         pluginsDir.mkdirs()
         val settings = store.loadSettings()
         val dirs = pluginsDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") } ?: emptyList()
-        val result = ArrayList<InstalledPlugin>()
+        val presentNames = dirs.mapTo(HashSet()) { it.name }
+        if (entryCache.keys.any { it !in presentNames }) {
+            entryCache.keys.retainAll(presentNames)
+            runtimes.keys.retainAll(presentNames)
+        }
+        val result = ArrayList<InstalledPlugin>(dirs.size)
         for (dir in dirs) {
             result.add(loadEntry(dir, settings))
         }
@@ -126,8 +155,28 @@ class PluginManager(
     }
 
     private fun loadEntry(dir: File, settings: com.janeluo.tuneunseal.model.Settings): InstalledPlugin {
+        val fingerprint = dirFingerprint(dir)
+        val cached = entryCache[dir.name]
+        if (cached != null && cached.fingerprint == fingerprint) {
+            val base = cached.entry
+            return if (base.valid && base.manifest != null) {
+                base.copy(enabled = settings.isPluginEnabled(base.manifest.id))
+            } else {
+                base
+            }
+        }
+        val entry = loadEntryUncached(dir, settings)
+        entryCache[dir.name] = CachedEntry(fingerprint, entry)
+        return entry
+    }
+
+    private fun loadEntryUncached(
+        dir: File,
+        settings: com.janeluo.tuneunseal.model.Settings,
+    ): InstalledPlugin {
         val manifestFile = File(dir, PluginPackageLimits.MANIFEST_FILE)
         if (!manifestFile.isFile) {
+            runtimes.remove(dir.name)
             return InstalledPlugin(
                 directoryName = dir.name,
                 manifest = null,
@@ -149,6 +198,7 @@ class PluginManager(
             parsePluginManifest(text, currentAppVersion)
         } catch (e: Exception) {
             val reason = (e as? CoreError)?.message ?: "插件清单无效：${e.message ?: e.javaClass.simpleName}"
+            runtimes.remove(dir.name)
             return InstalledPlugin(
                 directoryName = dir.name,
                 manifest = null,
@@ -161,9 +211,10 @@ class PluginManager(
         }
         val entryFile = File(dir, manifest.entry)
         if (!entryFile.isFile) {
+            runtimes.remove(dir.name)
             return invalidManifestEntry(dir, manifest, "插件目录缺少入口文件：${manifest.entry}")
         }
-        val wasmBytes = try {
+        try {
             val bytes = entryFile.readBytes()
             if (bytes.size.toLong() > PluginPackageLimits.MAX_FILE_BYTES) {
                 throw CoreError.InvalidInput("插件入口文件过大")
@@ -171,19 +222,17 @@ class PluginManager(
             val okMagic = bytes.size >= 8 && bytes[0] == 0x00.toByte() && bytes[1] == 0x61.toByte() &&
                 bytes[2] == 0x73.toByte() && bytes[3] == 0x6d.toByte()
             if (!okMagic) throw CoreError.InvalidInput("入口文件不是有效的 WASM 模块（缺少 \\0asm 魔数）")
+            // Build the runtime once: this validates the wasm module and populates
+            // the runtime cache so later scans/calls reuse the compiled module.
             try {
-                ChicoryPluginRuntime(bytes, limits, PluginHostPorts())
+                runtimes[dir.name] = buildRuntime(manifest, bytes)
             } catch (e: Exception) {
                 throw CoreError.InvalidInput("入口文件不是有效的 WASM 模块：${e.message ?: e.javaClass.simpleName}")
             }
-            bytes
         } catch (e: Exception) {
             val reason = (e as? CoreError)?.message ?: "入口文件无效：${e.message ?: e.javaClass.simpleName}"
+            runtimes.remove(dir.name)
             return invalidManifestEntry(dir, manifest, reason)
-        }
-        // Populate runtime cache on scan so later calls reuse the compiled module.
-        runtimes.computeIfAbsent(dir.name) {
-            buildRuntime(manifest, wasmBytes)
         }
         return InstalledPlugin(
             directoryName = dir.name,
@@ -252,7 +301,9 @@ class PluginManager(
             ) { dir -> directoryChecker.check(dir) }
             val staging = File(pluginsDir, ".staging-${manifest.id}-${System.nanoTime()}")
             val backup = File(pluginsDir, ".backup-${manifest.id}-${System.nanoTime()}")
-            val movedOld = ArrayList<File>()
+            var backupDir: File? = null
+            var placedNew = false
+            var succeeded = false
             try {
                 if (!staging.mkdirs()) throw CoreError.Io(java.io.IOException("无法创建插件暂存目录"))
                 for ((name, data) in parsed.files) {
@@ -267,33 +318,52 @@ class PluginManager(
                     dest.writeBytes(data)
                 }
                 // Clear stale cache for this id before replacing directory contents.
-                runtimes.remove(manifest.id)
+                invalidate(manifest.id)
                 if (targetDir.exists()) {
                     if (!targetDir.renameTo(backup)) {
                         throw CoreError.Io(java.io.IOException("无法替换已安装插件目录"))
                     }
-                    movedOld.add(backup)
+                    backupDir = backup
                 }
                 if (!staging.renameTo(targetDir)) {
-                    // Roll back old directory.
-                    if (backup.exists()) backup.renameTo(targetDir)
                     throw CoreError.Io(java.io.IOException("无法移动插件到安装目录"))
                 }
+                placedNew = true
                 storeGrants(manifest, grantsToWrite)
                 audit.append(manifest.id, "install", "${manifest.id}@${manifest.version}", "ok", "overwrite=$overwrite")
+                succeeded = true
                 return manifest
             } catch (e: Exception) {
-                staging.deleteRecursively()
-                // Best-effort restore.
-                if (!targetDir.exists()) {
-                    val b = movedOld.firstOrNull()
-                    if (b != null && b.exists()) b.renameTo(targetDir)
+                runCatching { staging.deleteRecursively() }
+                var restoreFailure: Throwable? = null
+                val b = backupDir
+                if (b != null) {
+                    // Overwrite: remove the new directory if it was already placed,
+                    // then restore the old directory. Never delete the backup if the
+                    // restore fails, so the previous plugin remains recoverable.
+                    if (placedNew && targetDir.exists()) deleteTreeSafely(targetDir)
+                    if (targetDir.exists()) {
+                        restoreFailure = java.io.IOException("目标目录仍存在，无法恢复旧插件")
+                    } else if (b.exists() && !b.renameTo(targetDir)) {
+                        restoreFailure = java.io.IOException("旧插件备份保留在 ${b.name}，可手动恢复")
+                    }
+                } else if (placedNew) {
+                    deleteTreeSafely(targetDir)
                 }
-                if (e is CoreError) throw e
-                throw CoreError.Io(e)
+                invalidate(manifest.id)
+                val detail = e.message ?: e.javaClass.simpleName
+                val failure = if (restoreFailure != null) {
+                    CoreError.Io(java.io.IOException("$detail；恢复失败：${restoreFailure.message}", e))
+                } else if (e is CoreError) {
+                    e
+                } else {
+                    CoreError.Io(e)
+                }
+                throw failure
             } finally {
-                for (old in movedOld) {
-                    if (old.exists() && old != targetDir) deleteTreeSafely(old)
+                // Only a successful install deletes the old directory backup.
+                if (succeeded) {
+                    backupDir?.let { b -> if (b.exists()) deleteTreeSafely(b) }
                 }
             }
         }
@@ -334,8 +404,8 @@ class PluginManager(
         }.getOrNull() ?: safeName
         val id = if (com.janeluo.tuneunseal.model.validatePluginId(manifestId) == null) manifestId else safeName
         deleteTreeSafely(dir)
-        runtimes.remove(id)
-        runtimes.remove(safeName)
+        invalidate(id)
+        invalidate(safeName)
         // Remove plugin-scoped persisted files (ignore path errors when IDs are not valid).
         if (com.janeluo.tuneunseal.model.validatePluginId(id) == null) {
             runCatching { store.pluginConfigPath(id).delete() }
@@ -484,13 +554,14 @@ class PluginManager(
         method: String,
         paramsJson: String = "null",
         timeoutMillis: Long = limits.timeoutMillis,
+        interactive: Boolean = true,
     ): PluginCallResponse {
         val entry = scan().firstOrNull { it.id == pluginId }
             ?: throw CoreError.NotFound("未安装插件：$pluginId")
         if (!entry.valid) throw CoreError.InvalidInput(entry.invalidReason ?: "插件状态无效：$pluginId")
         if (!entry.enabled) throw CoreError.InvalidInput("插件 $pluginId 已停用，请在“设置 → 插件管理”中启用后重试")
         val runtime = runtimeFor(entry)
-        return runtime.call(method, paramsJson, timeoutMillis, pluginId)
+        return runtime.call(method, paramsJson, timeoutMillis, pluginId, interactive)
     }
 
     /** Host ports bound to one invocation; grants/config/secrets are re-read per call. */
@@ -519,6 +590,9 @@ class PluginManager(
                 file = PluginFileHost { disabled },
             )
         }
+        // Non-interactive callers (debug CLI) must never reach the foreground
+        // prompt even when a foreground Activity is available.
+        val invocationPrompter = if (invocation.interactive) prompter else PermissionPrompter.NON_INTERACTIVE
         val httpHost = PluginHttpHostImpl(
             pluginId = manifest.id,
             manifest = manifest,
@@ -535,7 +609,7 @@ class PluginManager(
                     loadGrants(manifest)
                 }
             },
-            prompter = prompter,
+            prompter = invocationPrompter,
             audit = audit,
             policy = httpPolicy,
             engine = httpEngine,
@@ -562,7 +636,7 @@ class PluginManager(
                     loadGrants(manifest)
                 }
             },
-            prompter = prompter,
+            prompter = invocationPrompter,
             audit = audit,
             ioProvider = documentIoProvider,
         )
@@ -683,7 +757,7 @@ class PluginManager(
             return PluginCliRunResult(manifest.id, commandName, method, null, null, e.message)
         }
         return try {
-            val response = callPlugin(manifest.id, method, params.toString())
+            val response = callPlugin(manifest.id, method, params.toString(), interactive = false)
             if (!response.ok) {
                 val error = response.error
                 val msg = if (error != null && (error.code == "permission_required" || error.code == "permission_denied")) {

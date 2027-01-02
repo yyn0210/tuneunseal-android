@@ -9,4 +9,5 @@ dependencies {
     implementation(project(":core:plugin-host"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.serialization.json)
+    testImplementation(libs.junit)
 }

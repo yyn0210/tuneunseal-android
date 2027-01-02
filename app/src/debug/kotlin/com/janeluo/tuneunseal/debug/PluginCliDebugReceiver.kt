@@ -13,19 +13,28 @@ import org.json.JSONObject
  * this exported receiver exists only in the debug source set so instrumentation
  * and ADB can invoke a declared plugin method:
  *
+ * The receiver is protected by the debug-only signature permission
+ * `com.janeluo.tuneunseal.permission.DEBUG_PLUGIN_CLI`, so only callers holding
+ * the same signing identity (the app's own UID via `adb shell run-as` or debug
+ * instrumentation) can invoke it; other apps and plain `adb shell am broadcast`
+ * (shell UID) are rejected by the platform. In a debuggable debug build:
+ *
  * ```
- * adb shell am broadcast \
+ * adb shell run-as com.janeluo.tuneunseal am broadcast --user 0 \
  *   -n com.janeluo.tuneunseal/.debug.PluginCliDebugReceiver \
  *   -a com.janeluo.tuneunseal.DEBUG_PLUGIN_CLI \
  *   --es command <name> --es stdin "" --receiver-foreground
  * ```
  *
- * An explicit component and `--receiver-foreground` are required on modern
- * Android versions for the broadcast result to be delivered. Result code is
+ * An explicit component, `--user 0` (app-UID callers cannot use the default
+ * user -2 without INTERACT_ACROSS_USERS) and `--receiver-foreground` are
+ * required on modern Android versions for the broadcast result to be delivered. Result code is
  * `RESULT_OK` on success and `RESULT_CANCELED` on failure; the result data is
- * the JSON payload also logged under tag `PluginCliDebug`.
+ * the JSON payload also logged under tag `PluginCliDebug`. CLI execution is
+ * always non-interactive: `ask` grants resolve to `permission_required` even if
+ * a foreground Activity is available.
  *
- * Release builds do not include this receiver or its manifest entry.
+ * Release builds do not include this receiver, permission or manifest entry.
  */
 class PluginCliDebugReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

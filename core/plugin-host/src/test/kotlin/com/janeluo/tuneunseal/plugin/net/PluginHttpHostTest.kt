@@ -147,11 +147,23 @@ class PluginHttpHostTest {
         }
         assertFalse(NetGuard.isBlockedHostName("example.invalid"))
 
-        for (ip in listOf("127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "fc00::1", "fd12::1", "fe80::1", "ff02::1", "::ffff:127.0.0.1")) {
+        for (ip in listOf(
+            "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1",
+            "0.0.0.0", "224.0.0.1", "255.255.255.255",
+            "192.0.2.1", "198.51.100.7", "203.0.113.9", "198.18.0.1",
+            "::1", "fc00::1", "fd12::1", "fe80::1", "ff02::1", "::ffff:127.0.0.1",
+            "2002:7f00:0001::1", "2002:0a00:0001::1", "64:ff9b::7f00:1", "64:ff9b::a00:1",
+        )) {
             assertTrue(ip, NetGuard.isBlockedAddress(InetAddress.getByName(ip)))
         }
-        assertFalse(NetGuard.isBlockedAddress(InetAddress.getByName("93.184.216.34")))
-        assertFalse(NetGuard.isBlockedAddress(InetAddress.getByName("2606:2800:220:1:248:1893:25c8:1946")))
+        for (ip in listOf(
+            "93.184.216.34",
+            "2606:2800:220:1:248:1893:25c8:1946",
+            "2002:5db8:d822::1",
+            "64:ff9b::5db8:d822",
+        )) {
+            assertFalse(ip, NetGuard.isBlockedAddress(InetAddress.getByName(ip)))
+        }
 
         assertTrue(NetGuard.isLiteralIp("127.0.0.1"))
         assertTrue(NetGuard.isLiteralIp("::1"))
@@ -245,9 +257,11 @@ class PluginHttpHostTest {
             server.start()
             server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "http://api.example.test:${server.port}/step2"))
             server.enqueue(MockResponse().setResponseCode(200).setBody("final"))
+            val audit = PluginAuditLog(tmp.root)
             val h = host(
                 policy = HttpPolicy(allowPrivateNetwork = true),
                 resolver = loopbackResolver(),
+                audit = audit,
             )
             val data = dataOf(h.request("""{"method":"POST","url":"http://localhost:${server.port}/start","headers":{"Content-Type":"text/plain"},"body":"abc"}"""))
             assertEquals("200", (data["status"] as JsonPrimitive).content)
@@ -258,6 +272,14 @@ class PluginHttpHostTest {
             val second = server.takeRequest()
             assertEquals("GET", second.method)
             assertNull(second.getHeader("Content-Type"))
+            // Both the intermediate redirect hop and the final hop are audited.
+            val httpAudit = audit.recent(10).filter { it.event == "http" }
+            assertEquals(2, httpAudit.size)
+            assertEquals("http://localhost:${server.port}/start", httpAudit.first().target)
+            assertEquals("redirect=302", httpAudit.first().detail)
+            assertEquals("http://api.example.test:${server.port}/step2", httpAudit.last().target)
+            assertEquals("status=200", httpAudit.last().detail)
+            assertTrue(httpAudit.all { it.decision == "allow" })
         }
     }
 
@@ -296,11 +318,16 @@ class PluginHttpHostTest {
 
     @Test
     fun unsupportedRedirectSchemeIsRejected() {
+        val audit = PluginAuditLog(tmp.root)
         val fake = fakeEngine { _, _, _ ->
             HttpResponseData(302, mapOf("location" to "file:///etc/passwd"), ByteArray(0))
         }
-        val h = host(engine = fake, policy = HttpPolicy(allowPrivateNetwork = true))
+        val h = host(engine = fake, policy = HttpPolicy(allowPrivateNetwork = true), audit = audit)
         assertEquals("invalid_response", errorOf(h.request("""{"url":"http://localhost/start"}""")).first)
+        val entry = audit.recent(1).single()
+        assertEquals("http", entry.event)
+        assertEquals("allow", entry.decision)
+        assertEquals("invalid_response", entry.detail)
     }
 
     @Test

@@ -38,9 +38,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -118,31 +120,47 @@ fun PluginsScreen(
     var refresh by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var scanError by remember { mutableStateOf<String?>(null) }
-    val plugins = remember(refresh) {
-        runCatching { manager.scan() }.getOrElse {
-            scanError = it.message ?: it.javaClass.simpleName
-            emptyList()
-        }
-    }
-    val audit = remember(refresh) {
-        runCatching { manager.recentAudit(60) }.getOrDefault(emptyList())
+    var plugins by remember { mutableStateOf<List<InstalledPlugin>?>(null) }
+    var audit by remember {
+        mutableStateOf<List<com.janeluo.tuneunseal.plugin.audit.PluginAuditEntryView>>(emptyList())
     }
     var pendingInstall by remember { mutableStateOf<PendingInstall?>(null) }
     var uninstallTarget by remember { mutableStateOf<InstalledPlugin?>(null) }
     var uninstallSecondConfirm by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     BackHandler(onBack = onBack)
 
+    LaunchedEffect(refresh) {
+        val result = withContext(Dispatchers.IO) {
+            runCatching { manager.scan() to manager.recentAudit(60) }
+        }
+        result.onSuccess { (scanned, recent) ->
+            plugins = scanned
+            audit = recent
+            scanError = null
+        }.onFailure { e ->
+            plugins = emptyList()
+            scanError = e.message ?: e.javaClass.simpleName
+        }
+    }
+
     val pickPackage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            val bytes = readBounded(context, uri, 64L * 1024L * 1024L)
-            val fileName = displayName(context, uri) ?: "package.tupkg"
-            val parsed = manager.previewPackage(bytes, fileName)
-            val existing = manager.scan().firstOrNull { it.id == parsed.manifest.id }
-            pendingInstall = PendingInstall(bytes, fileName, parsed, existing?.version)
-        }.onFailure { e ->
-            message = resources.getString(R.string.plugins_install_failed, e.message ?: e.javaClass.simpleName)
+        val appContext = context.applicationContext
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = readBounded(appContext, uri, 64L * 1024L * 1024L)
+                    val fileName = displayName(appContext, uri) ?: "package.tupkg"
+                    val parsed = manager.previewPackage(bytes, fileName)
+                    val existing = manager.scan().firstOrNull { it.id == parsed.manifest.id }
+                    PendingInstall(bytes, fileName, parsed, existing?.version)
+                }
+            }
+            result.onSuccess { pendingInstall = it }.onFailure { e ->
+                message = resources.getString(R.string.plugins_install_failed, e.message ?: e.javaClass.simpleName)
+            }
         }
     }
 
@@ -178,14 +196,21 @@ fun PluginsScreen(
                 confirmLabel = stringResource(R.string.plugins_uninstall),
                 dismissLabel = stringResource(R.string.plugins_install_cancel),
                 onConfirm = {
-                    runCatching { manager.uninstall(target.directoryName) }
-                        .onSuccess {
-                            message = resources.getString(R.string.plugins_uninstall_done, name)
-                            refresh++
-                        }
-                        .onFailure { e -> message = e.message ?: e.javaClass.simpleName }
+                    val dirName = target.directoryName
+                    val displayName = name
                     uninstallSecondConfirm = false
                     uninstallTarget = null
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { manager.uninstall(dirName) }
+                        }
+                        result.onSuccess {
+                            message = resources.getString(R.string.plugins_uninstall_done, displayName)
+                            refresh++
+                        }.onFailure { e ->
+                            message = e.message ?: e.javaClass.simpleName
+                        }
+                    }
                 },
                 onDismiss = {
                     uninstallSecondConfirm = false
@@ -243,7 +268,14 @@ fun PluginsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(stringResource(R.string.plugins_install)) }
 
-                if (plugins.isEmpty()) {
+                val pluginList = plugins
+                if (pluginList == null) {
+                    Text(
+                        text = stringResource(R.string.plugins_loading),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (pluginList.isEmpty()) {
                     EmptyState(
                         icon = Icons.Rounded.Info,
                         title = stringResource(R.string.plugins_empty_title),
@@ -252,7 +284,7 @@ fun PluginsScreen(
                 } else {
                     SettingsSection(title = stringResource(R.string.plugins_title)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            plugins.forEach { entry ->
+                            pluginList.forEach { entry ->
                                 PluginCard(
                                     manager = manager,
                                     entry = entry,
@@ -314,6 +346,7 @@ private fun PluginCard(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
     var expanded by remember(entry.directoryName, entry.version) { mutableStateOf(false) }
     val manifest = entry.manifest
     val none = stringResource(R.string.plugins_meta_none)
@@ -346,9 +379,13 @@ private fun PluginCard(
                 Switch(
                     checked = entry.enabled,
                     onCheckedChange = { checked ->
-                        runCatching { manager.setEnabled(manifest.id, checked) }
-                            .onSuccess { onChanged() }
-                            .onFailure { onMessage(it.message ?: it.javaClass.simpleName) }
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { manager.setEnabled(manifest.id, checked) }
+                            }
+                            result.onSuccess { onChanged() }
+                                .onFailure { onMessage(it.message ?: it.javaClass.simpleName) }
+                        }
                     },
                 )
             }
@@ -456,7 +493,9 @@ private fun capabilityLabel(cap: String): String = when (cap) {
 
 @Composable
 private fun grantModeLabelText(manager: PluginManager, manifest: PluginManifest, read: Boolean, revision: Int): String {
-    val grants = remember(manifest.id, manifest.version, revision) { runCatching { manager.loadGrants(manifest) }.getOrNull() }
+    val grants by produceState<PluginGrants?>(initialValue = null, manifest.id, manifest.version, revision) {
+        value = withContext(Dispatchers.IO) { runCatching { manager.loadGrants(manifest) }.getOrNull() }
+    }
     val mode = if (read) grants?.fileRead?.mode else grants?.fileWrite?.mode
     return grantModeLabel(mode ?: GrantMode.DENY)
 }
@@ -472,11 +511,21 @@ private fun GrantEditor(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    var grants by remember(manifest.id, manifest.version, revision) {
-        mutableStateOf(runCatching { manager.loadGrants(manifest) }.getOrElse { PluginGrants() })
-    }
+    val scope = rememberCoroutineScope()
+    var grants by remember(manifest.id, manifest.version, revision) { mutableStateOf<PluginGrants?>(null) }
+    var loadError by remember(manifest.id, manifest.version, revision) { mutableStateOf<String?>(null) }
     var confirmRevoke by remember { mutableStateOf(false) }
     var pickingForWrite by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    LaunchedEffect(manifest.id, manifest.version, revision) {
+        val result = withContext(Dispatchers.IO) { runCatching { manager.loadGrants(manifest) } }
+        result.onSuccess {
+            grants = it
+            loadError = null
+        }.onFailure {
+            loadError = it.message ?: it.javaClass.simpleName
+        }
+    }
 
     val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -487,12 +536,23 @@ private fun GrantEditor(
                 )
             }
             val dir = uri.toString()
+            val g = grants ?: return@rememberLauncherForActivityResult
             grants = if (pickingForWrite) {
-                grants.copy(fileWrite = grants.fileWrite.copy(directories = (grants.fileWrite.directories + dir).distinct()))
+                g.copy(fileWrite = g.fileWrite.copy(directories = (g.fileWrite.directories + dir).distinct()))
             } else {
-                grants.copy(fileRead = grants.fileRead.copy(directories = (grants.fileRead.directories + dir).distinct()))
+                g.copy(fileRead = g.fileRead.copy(directories = (g.fileRead.directories + dir).distinct()))
             }
         }
+    }
+
+    val current = grants
+    if (current == null) {
+        Text(
+            text = loadError ?: stringResource(R.string.plugins_loading),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (loadError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
     }
 
     if (confirmRevoke) {
@@ -502,16 +562,21 @@ private fun GrantEditor(
             confirmLabel = stringResource(R.string.plugins_grants_revoke_all),
             dismissLabel = stringResource(R.string.plugins_install_cancel),
             onConfirm = {
-                runCatching { manager.revokeAllGrants(manifest) }
-                    .onSuccess {
-                        grants = it
-                        onMessage(resources.getString(R.string.plugins_grants_saved))
-                        onChanged()
-                    }
-                    .onFailure { e ->
-                        onMessage(resources.getString(R.string.plugins_grants_save_failed, e.message ?: ""))
-                    }
                 confirmRevoke = false
+                if (!saving) {
+                    saving = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { runCatching { manager.revokeAllGrants(manifest) } }
+                        saving = false
+                        result.onSuccess {
+                            grants = it
+                            onMessage(resources.getString(R.string.plugins_grants_saved))
+                            onChanged()
+                        }.onFailure { e ->
+                            onMessage(resources.getString(R.string.plugins_grants_save_failed, e.message ?: ""))
+                        }
+                    }
+                }
             },
             onDismiss = { confirmRevoke = false },
         )
@@ -525,44 +590,48 @@ private fun GrantEditor(
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (host in manifest.permissions.networkHosts) {
-            val mode = grants.network[host] ?: GrantMode.ALLOW
+            val mode = current.network[host] ?: GrantMode.ALLOW
             Text(
                 stringResource(R.string.plugins_grants_network_item, host, grantModeLabel(mode)),
                 style = MaterialTheme.typography.bodySmall,
             )
             ModeChips(current = mode, onSelect = { newMode ->
-                grants = grants.copy(network = grants.network + (host to newMode))
+                grants = current.copy(network = current.network + (host to newMode))
             })
         }
         if (manifest.permissions.fileRead) {
             Text(stringResource(R.string.plugins_grants_file_read), style = MaterialTheme.typography.bodySmall)
-            ModeChips(current = grants.fileRead.mode, onSelect = { m ->
-                grants = grants.copy(fileRead = grants.fileRead.copy(mode = m))
+            ModeChips(current = current.fileRead.mode, onSelect = { m ->
+                grants = current.copy(fileRead = current.fileRead.copy(mode = m))
             })
             DirectoryList(
-                directories = grants.fileRead.directories,
+                directories = current.fileRead.directories,
                 onAdd = {
                     pickingForWrite = false
                     treePicker.launch(null)
                 },
                 onRemove = { dir ->
-                    grants = grants.copy(fileRead = grants.fileRead.copy(directories = grants.fileRead.directories - dir))
+                    grants = current.copy(
+                        fileRead = current.fileRead.copy(directories = current.fileRead.directories - dir),
+                    )
                 },
             )
         }
         if (manifest.permissions.fileWrite) {
             Text(stringResource(R.string.plugins_grants_file_write), style = MaterialTheme.typography.bodySmall)
-            ModeChips(current = grants.fileWrite.mode, onSelect = { m ->
-                grants = grants.copy(fileWrite = grants.fileWrite.copy(mode = m))
+            ModeChips(current = current.fileWrite.mode, onSelect = { m ->
+                grants = current.copy(fileWrite = current.fileWrite.copy(mode = m))
             })
             DirectoryList(
-                directories = grants.fileWrite.directories,
+                directories = current.fileWrite.directories,
                 onAdd = {
                     pickingForWrite = true
                     treePicker.launch(null)
                 },
                 onRemove = { dir ->
-                    grants = grants.copy(fileWrite = grants.fileWrite.copy(directories = grants.fileWrite.directories - dir))
+                    grants = current.copy(
+                        fileWrite = current.fileWrite.copy(directories = current.fileWrite.directories - dir),
+                    )
                 },
             )
         }
@@ -571,19 +640,27 @@ private fun GrantEditor(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Button(
+                enabled = !saving,
                 onClick = {
-                    runCatching { manager.updateGrants(manifest, grants) }
-                        .onSuccess {
+                    if (saving) return@Button
+                    saving = true
+                    val snapshot = current
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { manager.updateGrants(manifest, snapshot) }
+                        }
+                        saving = false
+                        result.onSuccess {
                             grants = it
                             onMessage(resources.getString(R.string.plugins_grants_saved))
                             onChanged()
-                        }
-                        .onFailure { e ->
+                        }.onFailure { e ->
                             onMessage(resources.getString(R.string.plugins_grants_save_failed, e.message ?: ""))
                         }
+                    }
                 },
             ) { Text(stringResource(R.string.plugins_grants_apply)) }
-            OutlinedButton(onClick = { confirmRevoke = true }) {
+            OutlinedButton(enabled = !saving, onClick = { confirmRevoke = true }) {
                 Text(stringResource(R.string.plugins_grants_revoke_all))
             }
         }
@@ -664,15 +741,16 @@ private fun PluginActionButtons(
     fun run(action: com.janeluo.tuneunseal.model.UiPageAction) {
         if (running) return
         running = true
-        val params = buildJsonObject {
-            put("action", action.id)
-            put("config", JsonObject(runCatching { manager.effectiveConfig(manifest) }.getOrDefault(emptyMap())))
-        }
-        // Plugin calls may block on a foreground permission prompt (up to 60 s)
-        // or wasm execution, so they must never run on the main thread.
+        // Plugin calls may block on a foreground permission prompt (up to 25 s)
+        // or wasm execution, and reading effective config touches disk, so both
+        // run off the main thread.
         scope.launch {
             try {
                 val response: PluginCallResponse = withContext(Dispatchers.IO) {
+                    val params = buildJsonObject {
+                        put("action", action.id)
+                        put("config", JsonObject(runCatching { manager.effectiveConfig(manifest) }.getOrDefault(emptyMap())))
+                    }
                     manager.callPlugin(manifest.id, action.methodName, params.toString())
                 }
                 if (response.ok) {
@@ -782,10 +860,12 @@ private fun PluginActionButtons(
 /** Declarative entries for toolbar/sidebar/tools.page placements (no empty entries). */
 @Composable
 private fun PluginEntriesSection(manager: PluginManager, refresh: Int, onMessage: (String) -> Unit) {
-    val entries = remember(refresh) {
-        runCatching {
-            manager.scan().filter { it.valid && it.enabled && it.manifest != null }
-        }.getOrDefault(emptyList())
+    val entries by produceState<List<InstalledPlugin>>(initialValue = emptyList(), refresh) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                manager.scan().filter { it.valid && it.enabled && it.manifest != null }
+            }.getOrDefault(emptyList())
+        }
     }
     val withUi = entries.filter { entry ->
         val m = entry.manifest!!
@@ -811,7 +891,11 @@ private fun PluginEntriesSection(manager: PluginManager, refresh: Int, onMessage
 /** `settings.section` slot rendered inside the Settings page; empty when no plugin declares it. */
 @Composable
 fun PluginSettingsSlots(manager: PluginManager, onMessage: (String) -> Unit = {}) {
-    val entries = remember { runCatching { manager.scan() }.getOrDefault(emptyList()) }
+    val entries by produceState<List<InstalledPlugin>>(initialValue = emptyList()) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { manager.scan() }.getOrDefault(emptyList())
+        }
+    }
     val sections = entries.filter {
         it.valid && it.enabled && it.manifest?.ui?.placement == UiPlacement.SETTINGS_SECTION
     }
@@ -849,6 +933,8 @@ private fun InstallPreviewDialog(
     var writeDirs by remember(manifest.id) { mutableStateOf(emptyList<String>()) }
     var pickingForWrite by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var installing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -939,25 +1025,35 @@ private fun InstallPreviewDialog(
         },
         confirmButton = {
             Button(
+                enabled = !installing,
                 onClick = {
+                    if (installing) return@Button
                     val grants = PluginGrants(
                         network = networkModes,
                         fileRead = FileGrant(readMode, readDirs),
                         fileWrite = FileGrant(writeMode, writeDirs),
                     )
-                    runCatching {
-                        manager.installPackage(
-                            bytes = pending.bytes,
-                            fileName = pending.fileName,
-                            overwrite = pending.existingVersion != null,
-                            initialGrants = grants,
-                        )
-                    }.onSuccess { installed ->
-                        onInstalled(installed)
-                    }.onFailure { e ->
-                        val msg = e.message ?: e.javaClass.simpleName
-                        error = msg
-                        onError(msg)
+                    installing = true
+                    error = null
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                manager.installPackage(
+                                    bytes = pending.bytes,
+                                    fileName = pending.fileName,
+                                    overwrite = pending.existingVersion != null,
+                                    initialGrants = grants,
+                                )
+                            }
+                        }
+                        installing = false
+                        result.onSuccess { installed ->
+                            onInstalled(installed)
+                        }.onFailure { e ->
+                            val msg = e.message ?: e.javaClass.simpleName
+                            error = msg
+                            onError(msg)
+                        }
                     }
                 },
             ) {

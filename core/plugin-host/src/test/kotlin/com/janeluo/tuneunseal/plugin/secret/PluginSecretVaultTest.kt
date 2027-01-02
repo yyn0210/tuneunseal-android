@@ -133,6 +133,51 @@ class PluginSecretVaultTest {
     }
 
     @Test
+    fun shortCiphertextIsClassifiedAsCorruptAndBackedUp() {
+        val vault = PluginSecretVault(tmp.root, AesGcmSecretCipher(key()))
+        vault.put("sample.plugin", "api_key", "secret-value")
+        val path = vault.secretsPath("sample.plugin")
+        path.writeText(path.readText().replace(Regex("\"ciphertext\":\"[^\"]+\""), "\"ciphertext\":\"AAAA\""))
+        assertNull(vault.get("sample.plugin", "api_key"))
+        assertFalse(path.exists())
+        assertTrue(File(path.parentFile, path.name + ".corrupt").isFile)
+
+        val cipher = AesGcmSecretCipher(key())
+        try {
+            cipher.decrypt("aad".toByteArray(), SealedSecret("AAAAAAAAAAAAAAAA", "AAAA"))
+            fail("expected corrupt classification")
+        } catch (_: SecretCipherCorruptException) {
+        }
+    }
+
+    @Test
+    fun unexpectedCipherFailureFailsClosedAsUnavailableWithoutMovingFile() {
+        val good = PluginSecretVault(tmp.root, AesGcmSecretCipher(key()))
+        good.put("sample.plugin", "api_key", "secret-value")
+        val path = good.secretsPath("sample.plugin")
+        val throwing = object : PluginSecretCipher {
+            override fun encrypt(aad: ByteArray, plaintext: ByteArray): SealedSecret =
+                throw IllegalStateException("provider exploded")
+            override fun decrypt(aad: ByteArray, sealed: SealedSecret): ByteArray =
+                throw IllegalStateException("provider exploded")
+        }
+        val broken = PluginSecretVault(tmp.root, throwing)
+        try {
+            broken.get("sample.plugin", "api_key")
+            fail("expected SecretCipherUnavailableException")
+        } catch (_: SecretCipherUnavailableException) {
+        }
+        assertTrue(path.exists())
+        assertFalse(File(path.parentFile, path.name + ".corrupt").exists())
+        try {
+            broken.put("sample.plugin", "api_key", "other")
+            fail("expected SecretCipherUnavailableException")
+        } catch (_: SecretCipherUnavailableException) {
+        }
+        assertEquals("secret-value", good.get("sample.plugin", "api_key"))
+    }
+
+    @Test
     fun clearRemovesEncryptedFileAndCorruptBackups() {
         val vault = PluginSecretVault(tmp.root, AesGcmSecretCipher(key()))
         vault.put("sample.plugin", "api_key", "secret-value")

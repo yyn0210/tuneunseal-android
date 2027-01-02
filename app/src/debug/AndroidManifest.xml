@@ -1,11 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Debug builds only: host-call debug entry for plugin methods (ADB / instrumentation).
-         Release builds never declare this receiver. -->
+         The receiver is protected by a debug-only signature-level permission, so only
+         same-signature callers (the app's own UID via `adb shell run-as` or debug
+         instrumentation) can invoke it; other apps and ordinary shell broadcasts are
+         rejected by the platform. Release builds never declare this permission or receiver. -->
+    <permission
+        android:name="com.janeluo.tuneunseal.permission.DEBUG_PLUGIN_CLI"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.janeluo.tuneunseal.permission.DEBUG_PLUGIN_CLI" />
     <application>
         <receiver
             android:name=".debug.PluginCliDebugReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:permission="com.janeluo.tuneunseal.permission.DEBUG_PLUGIN_CLI">
             <intent-filter>
                 <action android:name="com.janeluo.tuneunseal.DEBUG_PLUGIN_CLI" />
             </intent-filter>

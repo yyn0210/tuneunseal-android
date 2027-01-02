@@ -636,8 +636,15 @@ fun validateConfigValues(
         out[key] = value
     }
     for (key in schema.required) {
-        val hasValue = out[key]?.let { it !is JsonNull } == true
         val field = schema.properties[key]
+        val value = out[key]
+        // A required string/path explicitly saved as an empty string counts as
+        // missing; an omitted value is missing too. Form callers omit empty
+        // fields so schema defaults still apply.
+        val emptyText = (field?.kind == ConfigFieldKind.STRING || field?.kind == ConfigFieldKind.PATH) &&
+            value is JsonPrimitive && value.isString && value.content.isEmpty()
+        if (emptyText) invalid("缺少必填配置项：$key")
+        val hasValue = value != null && value !is JsonNull
         val hasDefault = field?.defaultValue != null
         val isSecret = field?.kind == ConfigFieldKind.SECRET
         if (!hasValue && !hasDefault && !isSecret) invalid("缺少必填配置项：$key")

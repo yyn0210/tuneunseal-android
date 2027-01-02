@@ -43,6 +43,8 @@ data class PluginInvocation(
     val pluginId: String,
     val method: String,
     val paramsJson: String,
+    /** False for non-interactive paths such as the debug CLI: `ask` never prompts. */
+    val interactive: Boolean = true,
 )
 
 /** Resolves host ports bound to the plugin being invoked (M4 manager hook). */

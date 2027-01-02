@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -36,18 +37,42 @@ class AndroidKeystoreSecretCipher(
     }
 
     override fun decrypt(aad: ByteArray, sealed: SealedSecret): ByteArray {
-        try {
-            val nonce = Base64.getDecoder().decode(sealed.nonce)
-            if (nonce.size != AesGcmSecretCipher.NONCE_BYTES) throw IllegalArgumentException("invalid nonce")
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            val key = existingKey() ?: throw SecretCipherUnavailableException("Android Keystore 主密钥不存在")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(AesGcmSecretCipher.TAG_BITS, nonce))
-            cipher.updateAAD(aad)
-            return cipher.doFinal(Base64.getDecoder().decode(sealed.ciphertext))
+        val nonce = try {
+            Base64.getDecoder().decode(sealed.nonce)
+        } catch (e: IllegalArgumentException) {
+            throw SecretCipherCorruptException("密文 nonce 不是有效 Base64", e)
+        }
+        if (nonce.size != AesGcmSecretCipher.NONCE_BYTES) {
+            throw SecretCipherCorruptException("密文 nonce 长度无效")
+        }
+        val ciphertext = try {
+            Base64.getDecoder().decode(sealed.ciphertext)
+        } catch (e: IllegalArgumentException) {
+            throw SecretCipherCorruptException("密文不是有效 Base64", e)
+        }
+        if (ciphertext.size < AesGcmSecretCipher.TAG_BITS / 8) throw SecretCipherCorruptException("密文长度无效")
+        val key = existingKey() ?: throw SecretCipherUnavailableException("Android Keystore 主密钥不存在")
+        val cipher = try {
+            Cipher.getInstance(TRANSFORMATION).also {
+                it.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(AesGcmSecretCipher.TAG_BITS, nonce))
+                it.updateAAD(aad)
+            }
         } catch (e: SecretCipherUnavailableException) {
             throw e
         } catch (e: Exception) {
+            // Keystore/provider/key errors are availability failures, not corruption.
+            throw SecretCipherUnavailableException("Android Keystore 解密初始化失败：${e.message ?: e.javaClass.simpleName}", e)
+        }
+        return try {
+            cipher.doFinal(ciphertext)
+        } catch (e: AEADBadTagException) {
+            // Explicit GCM authentication failure: the ciphertext is corrupt.
+            throw SecretCipherCorruptException("密文认证失败", e)
+        } catch (e: SecretCipherUnavailableException) {
             throw e
+        } catch (e: Exception) {
+            // Unexpected platform decrypt errors must fail closed without moving the file.
+            throw SecretCipherUnavailableException("Android Keystore 解密失败：${e.message ?: e.javaClass.simpleName}", e)
         }
     }
 
@@ -57,7 +82,11 @@ class AndroidKeystoreSecretCipher(
         } catch (e: Exception) {
             throw SecretCipherUnavailableException("Android Keystore 不可用：${e.message}", e)
         }
-        return store.getKey(alias, null) as? SecretKey
+        return try {
+            store.getKey(alias, null) as? SecretKey
+        } catch (e: Exception) {
+            throw SecretCipherUnavailableException("Android Keystore 读取主密钥失败：${e.message ?: e.javaClass.simpleName}", e)
+        }
     }
 
     private fun loadOrCreateKey(): SecretKey {

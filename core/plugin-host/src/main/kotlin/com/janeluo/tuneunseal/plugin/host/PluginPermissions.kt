@@ -9,6 +9,8 @@ import com.janeluo.tuneunseal.model.PluginManifest
 import com.janeluo.tuneunseal.model.defaultGrants
 import com.janeluo.tuneunseal.model.normalizePluginGrants
 import com.janeluo.tuneunseal.model.validateFileGrant
+import com.janeluo.tuneunseal.model.effectiveNetworkGrant
+import com.janeluo.tuneunseal.model.hostMatches
 
 /** One permission prompt raised for a `GrantMode.ASK` call. */
 sealed class PermissionRequest {
@@ -115,4 +117,46 @@ fun hasDeclarativeUi(manifest: PluginManifest): Boolean =
 fun mergeLoadedGrants(manifest: PluginManifest, saved: PluginGrants?): PluginGrants {
     if (saved == null) return defaultGrants(manifest)
     return normalizePluginGrants(manifest, saved)
+}
+
+/** Declared manifest host patterns that match [host] (exact or wildcard). */
+fun matchingNetworkPatterns(manifest: PluginManifest, host: String): List<String> =
+    manifest.permissions.networkHosts.filter { hostMatches(host, it) }
+
+/**
+ * Whether an "always allow" decision for [host] can be persisted: the host must
+ * match at least one declared pattern and the current effective grant must be ASK.
+ */
+fun canPersistAlwaysAllowNetwork(
+    manifest: PluginManifest,
+    grants: PluginGrants,
+    host: String,
+): Boolean {
+    if (matchingNetworkPatterns(manifest, host).isEmpty()) return false
+    return effectiveNetworkGrant(manifest.permissions.networkHosts, grants, host) == GrantMode.ASK
+}
+
+/**
+ * Persist an "always allow" decision for [host] by setting **every** matching
+ * declared host pattern to ALLOW, so wildcard/overlap matches stay consistent
+ * with the runtime's strictest-match evaluation. Returns null without calling
+ * [save] when nothing is persistable (no matching pattern, effective grant is
+ * not ASK, or the normalized result would not evaluate to ALLOW for [host]).
+ */
+fun persistAlwaysAllowNetwork(
+    manifest: PluginManifest,
+    current: PluginGrants,
+    host: String,
+    save: (PluginGrants) -> Unit,
+): PluginGrants? {
+    val matching = matchingNetworkPatterns(manifest, host)
+    if (matching.isEmpty()) return null
+    if (effectiveNetworkGrant(manifest.permissions.networkHosts, current, host) != GrantMode.ASK) return null
+    val updated = normalizePluginGrants(
+        manifest,
+        current.copy(network = current.network + matching.associateWith { GrantMode.ALLOW }),
+    )
+    if (effectiveNetworkGrant(manifest.permissions.networkHosts, updated, host) != GrantMode.ALLOW) return null
+    save(updated)
+    return updated
 }

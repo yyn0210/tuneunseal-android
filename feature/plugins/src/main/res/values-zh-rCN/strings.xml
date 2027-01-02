@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="plugins_loading">正在加载…</string>
     <string name="plugins_title">插件管理</string>
     <string name="plugins_back">返回</string>
     <string name="plugins_install">安装插件（.tupkg）</string>
@@ -91,6 +92,7 @@
     <string name="plugins_perm_allow">仅本次允许</string>
     <string name="plugins_perm_deny">拒绝</string>
     <string name="plugins_perm_always">永远允许</string>
+    <string name="plugins_perm_always_failed">无法保存权限，请选择“允许一次”或“拒绝”。</string>
     <string name="plugins_open_management">插件管理</string>
     <string name="plugins_open_management_summary">安装、启停、权限、配置与审计</string>
 </resources>

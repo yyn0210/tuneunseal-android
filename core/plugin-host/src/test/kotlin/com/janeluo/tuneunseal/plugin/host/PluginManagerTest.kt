@@ -338,6 +338,10 @@ class PluginManagerTest {
             m,
             mapOf("endpoint" to JsonPrimitive("https://custom.example.test"), "limit" to JsonPrimitive(5)),
         )
+        // Explicit empty required string is rejected rather than persisted.
+        expectInvalid("缺少必填配置项：endpoint") {
+            e.manager.saveConfig(m, mapOf("endpoint" to JsonPrimitive("")))
+        }
         assertEquals("https://custom.example.test", (e.manager.effectiveConfig(m)["endpoint"] as JsonPrimitive).content)
         expectInvalid("不能大于") { e.manager.saveConfig(m, mapOf("limit" to JsonPrimitive(99))) }
         expectInvalid("secret 字段不能写入配置文件") {
@@ -505,17 +509,127 @@ class PluginManagerTest {
     }
 
     @Test
-    fun configTooLargeReturnsErrorEnvelopeAndAudit() {
-        val e = env()
-        val ui = """{"placement":"sidebar","config":{"properties":{"api_key":{"type":"secret"}}}}"""
-        val m = e.manager.installPackage(
-            tupkg(manifest = manifestJson(id = "sample.secret", ui = ui, capabilities = """["ui"]"""), wasm = fixture("secret_key")),
-            "s.tupkg",
+    fun cliRunnerForcesNonInteractiveEvenWhenForegroundPrompterIsAvailable() {
+        val cli = """{"commands":[{"name":"fetch","description":"Fetch"}]}"""
+        var confirmCalls = 0
+        val prompter = object : PermissionPrompter {
+            override fun isAvailable(): Boolean = true
+            override fun confirm(request: PermissionRequest): Boolean {
+                confirmCalls++
+                return true
+            }
+        }
+        val e = env(prompter = prompter)
+        e.manager.installPackage(
+            tupkg(
+                manifest = manifestJson(id = "plugin.net", hosts = """["example.invalid"]""", capabilities = """["cli"]""", cli = cli),
+                wasm = fixture("host_echo"),
+            ),
+            "net.tupkg",
         )
-        // Vault unavailable on read path still surfaces a clear error via secret_get.
-        e.manager.setSecret(m, "api_key", "x")
+        val m = e.manager.scan().first { it.id == "plugin.net" }.manifest!!
+        e.manager.updateGrants(m, PluginGrants(network = mapOf("example.invalid" to GrantMode.ASK)))
+        val run = e.manager.runCliCommand("fetch")
+        assertNull(run.output)
+        assertTrue(run.response?.error?.code == "permission_required")
+        assertEquals(0, confirmCalls)
+        // Interactive calls still reach the foreground prompter (the offline
+        // network result itself is irrelevant here).
+        runCatching { e.manager.callPlugin(m.id, "search", "{}", interactive = true) }
+        assertEquals(1, confirmCalls)
+    }
+
+    @Test
+    fun configTooLargeReturnsErrorEnvelopeAndAudit() {
+        val big = "x".repeat(5000)
+        val ui = """{"placement":"sidebar","config":{"properties":{"a":{"type":"string","default":"$big"},"b":{"type":"string","default":"$big"},"c":{"type":"string","default":"$big"},"d":{"type":"string","default":"$big"}}}}"""
+        val e = env()
+        val m = e.manager.installPackage(
+            tupkg(
+                manifest = manifestJson(id = "sample.cfg", ui = ui, capabilities = """["ui"]"""),
+                wasm = fixture("config_only"),
+            ),
+            "cfg.tupkg",
+        )
         val ports = e.manager.portsFor(m.id, PluginInvocation(m.id, "m", "{}"))
-        assertTrue(ports.config.get().contains("\"ok\":true"))
+        val envelope = ports.config.get()
+        assertTrue(envelope, envelope.contains("config_too_large"))
+        assertFalse(envelope.contains(big))
+        val audit = e.audit.recent(10)
+        assertTrue(
+            "audit=$audit",
+            audit.any { it.event == "config_get" && it.decision == "deny" && it.detail == "config_too_large" },
+        )
+    }
+
+    @Test
+    fun scanCachesValidatedEntriesAndInvalidatesOnDirectoryChange() {
+        val e = env()
+        e.manager.installPackage(tupkg(), "sample.tupkg")
+        assertEquals("1.0.0", e.manager.scan().single().version)
+        // Repeated scans reuse the cached validated entry.
+        assertEquals("1.0.0", e.manager.scan().single().version)
+
+        val dir = File(e.store.dataDir, "plugins/sample.plugin")
+        val manifestFile = File(dir, "plugin.json")
+        manifestFile.writeText(manifestJson(version = "2.0.0"))
+        manifestFile.setLastModified(manifestFile.lastModified() + 2_000)
+        assertEquals("2.0.0", e.manager.scan().single().version)
+
+        val wasmFile = File(dir, "plugin.wasm")
+        wasmFile.writeText("not-a-wasm")
+        wasmFile.setLastModified(wasmFile.lastModified() + 2_000)
+        val broken = e.manager.scan().single()
+        assertFalse(broken.valid)
+        assertTrue(broken.invalidReason!!.contains("WASM"))
+    }
+
+    @Test
+    fun overwriteInstallFailureRestoresOldPluginAndDoesNotDeleteBackup() {
+        val e = env()
+        e.manager.installPackage(tupkg(manifest = manifestJson(version = "1.0.0")), "sample.tupkg")
+        val pluginsDir = File(e.store.dataDir, "plugins")
+        // Force the grant write to fail after the new directory has been placed.
+        val grantsPath = e.store.pluginGrantsPath("sample.plugin")
+        // Make the grants directory read-only so store.savePluginGrants fails after
+        // the new plugin directory has been placed. Existing grants stay intact.
+        val grantsDir = grantsPath.parentFile
+        val grantsBefore = grantsPath.readText()
+        assertTrue(grantsDir.setWritable(false, false))
+        try {
+            val v2 = tupkg(manifest = manifestJson(version = "2.0.0"), wasm = fixture("config_only"))
+            try {
+                e.manager.installPackage(v2, "sample.tupkg", overwrite = true)
+                fail("expected install failure")
+            } catch (_: CoreError) {
+            }
+            val restored = e.manager.scan().single()
+            assertTrue(restored.valid)
+            assertEquals("1.0.0", restored.version)
+            assertEquals("1.0.0", e.manager.scan().first { it.id == "sample.plugin" }.version)
+            val leftovers = pluginsDir.listFiles()?.filter {
+                it.name.startsWith(".backup-") || it.name.startsWith(".staging-")
+            } ?: emptyList()
+            assertTrue("leftovers=$leftovers", leftovers.isEmpty())
+            // No install audit entry was written for the failed overwrite.
+            assertFalse(e.audit.recent(20).any { it.event == "install" && it.detail?.contains("2.0.0") == true })
+            // Old grants were never replaced.
+            assertEquals(grantsBefore, grantsPath.readText())
+        } finally {
+            grantsDir.setWritable(true, false)
+        }
+
+        // After the failure cause is removed, the overwrite succeeds and cleans up backup/staging.
+        e.manager.installPackage(
+            tupkg(manifest = manifestJson(version = "2.0.0"), wasm = fixture("config_only")),
+            "sample.tupkg",
+            overwrite = true,
+        )
+        assertEquals("2.0.0", e.manager.scan().single().version)
+        val leftovers = pluginsDir.listFiles()?.filter {
+            it.name.startsWith(".backup-") || it.name.startsWith(".staging-")
+        } ?: emptyList()
+        assertTrue("leftovers=$leftovers", leftovers.isEmpty())
     }
 
     @Test

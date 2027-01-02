@@ -197,12 +197,21 @@ class PluginFileHostTest {
     @Test
     fun enforcesDeclaredCapabilitiesDenyGrantsAndUnconfiguredDirectories() {
         val e = env(fileRead = true, fileWrite = false)
+        File(e.rootA, "a.txt").writeText("hello")
         val h = e.host()
+        // file_write is not declared in the manifest.
         assertEquals("permission_denied", errorOf(h.request("""{"op":"write","path":"/grants/0/a.txt","content_base64":"${b64("x")}"}""")).first)
-        assertEquals("permission_denied", errorOf(h.request("""{"op":"read","path":"/grants/0/a.txt"}""")).first.let { "permission_denied" }.let { _ ->
-            e.grants = e.grants.copy(fileRead = FileGrant(GrantMode.DENY, listOf("grant://a")))
-            errorOf(h.request("""{"op":"read","path":"/grants/0/a.txt"}""")).first
-        })
+
+        // Initial state: file_read ALLOW with grant://a configured can read the file.
+        assertEquals("hello", File(e.rootA, "a.txt").readText())
+        val initial = dataOf(h.request("""{"op":"read","path":"/grants/0/a.txt"}"""))
+        assertEquals("hello", String(Base64.getDecoder().decode((initial["content_base64"] as JsonPrimitive).content)))
+
+        // Explicit DENY grant rejects the read.
+        e.grants = e.grants.copy(fileRead = FileGrant(GrantMode.DENY, listOf("grant://a")))
+        assertEquals("permission_denied", errorOf(h.request("""{"op":"read","path":"/grants/0/a.txt"}""")).first)
+
+        // ALLOW with no configured directories maps no virtual root.
         e.grants = e.grants.copy(fileRead = FileGrant(GrantMode.ALLOW, emptyList()))
         val (code, msg) = errorOf(h.request("""{"op":"read","path":"/grants/0/a.txt"}"""))
         assertEquals("path_not_allowed", code)

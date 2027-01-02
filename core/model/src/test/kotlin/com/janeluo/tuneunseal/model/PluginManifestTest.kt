@@ -377,4 +377,36 @@ class PluginManifestTest {
             ).also { if (it.isNotEmpty()) throw CoreError.InvalidInput("CLI 命令名冲突：${it.joinToString()}") }
         }
     }
+
+    @Test
+    fun configValidationRejectsExplicitEmptyRequiredText() {
+        val m = parseOk(
+            manifest(
+                capabilities = """["ui"]""",
+                ui = """{"placement":"sidebar","config":{"properties":{"endpoint":{"type":"string","title":"Endpoint","default":"https://default.test"}},"required":["endpoint"]}}""",
+            ),
+        )
+        val schema = m.ui!!.config!!
+        expectInvalid("缺少必填配置项：endpoint") {
+            validateConfigValues(schema, mapOf("endpoint" to JsonPrimitive("")))
+        }
+        // Omitted required field with a default remains valid (the default applies).
+        assertTrue(validateConfigValues(schema, emptyMap()).isEmpty())
+        assertEquals(
+            "https://custom.test",
+            (validateConfigValues(schema, mapOf("endpoint" to JsonPrimitive("https://custom.test")))["endpoint"] as JsonPrimitive).content,
+        )
+
+        val m2 = parseOk(
+            manifest(
+                capabilities = """["ui"]""",
+                ui = """{"placement":"sidebar","config":{"properties":{"dir":{"type":"path","path_type":"any"}},"required":["dir"]}}""",
+            ),
+        )
+        val schema2 = m2.ui!!.config!!
+        expectInvalid("缺少必填配置项：dir") {
+            validateConfigValues(schema2, mapOf("dir" to JsonPrimitive("")))
+        }
+        expectInvalid("缺少必填配置项：dir") { validateConfigValues(schema2, emptyMap()) }
+    }
 }

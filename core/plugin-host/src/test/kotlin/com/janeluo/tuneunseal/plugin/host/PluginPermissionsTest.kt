@@ -9,6 +9,8 @@ import com.janeluo.tuneunseal.model.PluginManifest
 import com.janeluo.tuneunseal.model.parsePluginManifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -110,5 +112,84 @@ class PluginPermissionsTest {
     fun declarativeUiDetection() {
         assertFalse(hasDeclarativeUi(manifest(ui = false)))
         assertTrue(hasDeclarativeUi(manifest(ui = true)))
+    }
+
+    @Test
+    fun alwaysAllowPersistsEveryMatchingPatternAndPreservesUnrelatedModes() {
+        val m = manifest(hosts = """["*.example.test","api.example.test","cdn.other.test"]""")
+        val current = PluginGrants(
+            network = mapOf(
+                "*.example.test" to GrantMode.ASK,
+                "api.example.test" to GrantMode.ASK,
+                "cdn.other.test" to GrantMode.ASK,
+            ),
+        )
+        assertEquals(
+            listOf("*.example.test", "api.example.test"),
+            matchingNetworkPatterns(m, "api.example.test"),
+        )
+        assertTrue(canPersistAlwaysAllowNetwork(m, current, "api.example.test"))
+        var saved: PluginGrants? = null
+        val updated = persistAlwaysAllowNetwork(m, current, "api.example.test") { saved = it }
+        assertNotNull(updated)
+        assertEquals(
+            mapOf(
+                "*.example.test" to GrantMode.ALLOW,
+                "api.example.test" to GrantMode.ALLOW,
+                "cdn.other.test" to GrantMode.ASK,
+            ),
+            saved!!.network,
+        )
+        // A later request under the wildcard matches only the wildcard and persists it.
+        val current2 = PluginGrants(
+            network = mapOf(
+                "*.example.test" to GrantMode.ASK,
+                "api.example.test" to GrantMode.ALLOW,
+                "cdn.other.test" to GrantMode.ASK,
+            ),
+        )
+        assertTrue(canPersistAlwaysAllowNetwork(m, current2, "img.example.test"))
+        val updated2 = persistAlwaysAllowNetwork(m, current2, "img.example.test") { saved = it }
+        assertNotNull(updated2)
+        assertEquals(GrantMode.ALLOW, saved!!.network["*.example.test"])
+        assertEquals(GrantMode.ASK, saved!!.network["cdn.other.test"])
+    }
+
+    @Test
+    fun alwaysAllowHonorsStrictestOverlapAndRejectsUndeclaredHosts() {
+        val m = manifest(hosts = """["*.example.test","api.example.test"]""")
+        // Wildcard ALLOW + exact ASK -> effective ASK, so always-allow may persist both.
+        val mixedAsk = PluginGrants(
+            network = mapOf("*.example.test" to GrantMode.ALLOW, "api.example.test" to GrantMode.ASK),
+        )
+        assertTrue(canPersistAlwaysAllowNetwork(m, mixedAsk, "api.example.test"))
+        var saved: PluginGrants? = null
+        assertNotNull(persistAlwaysAllowNetwork(m, mixedAsk, "api.example.test") { saved = it })
+        assertEquals(
+            mapOf("*.example.test" to GrantMode.ALLOW, "api.example.test" to GrantMode.ALLOW),
+            saved!!.network,
+        )
+
+        // Wildcard ASK + exact DENY -> effective DENY: never persistable and no write occurs.
+        val mixedDeny = PluginGrants(
+            network = mapOf("*.example.test" to GrantMode.ASK, "api.example.test" to GrantMode.DENY),
+        )
+        assertFalse(canPersistAlwaysAllowNetwork(m, mixedDeny, "api.example.test"))
+        var writes = 0
+        assertNull(persistAlwaysAllowNetwork(m, mixedDeny, "api.example.test") { writes++ })
+        assertEquals(0, writes)
+
+        // Effective ALLOW is already allowed: always-allow is not offered and writes nothing.
+        val alreadyAllowed = PluginGrants(
+            network = mapOf("*.example.test" to GrantMode.ALLOW, "api.example.test" to GrantMode.ALLOW),
+        )
+        assertFalse(canPersistAlwaysAllowNetwork(m, alreadyAllowed, "api.example.test"))
+        assertNull(persistAlwaysAllowNetwork(m, alreadyAllowed, "api.example.test") { writes++ })
+        assertEquals(0, writes)
+
+        // Undeclared host is rejected.
+        assertFalse(canPersistAlwaysAllowNetwork(m, PluginGrants(), "evil.example.test"))
+        assertNull(persistAlwaysAllowNetwork(m, PluginGrants(), "evil.example.test") { writes++ })
+        assertEquals(0, writes)
     }
 }

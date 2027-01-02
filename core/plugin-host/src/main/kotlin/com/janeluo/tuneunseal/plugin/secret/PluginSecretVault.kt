@@ -3,10 +3,17 @@ package com.janeluo.tuneunseal.plugin.secret
 import com.janeluo.tuneunseal.model.CoreError
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.ShortBufferException
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.json.Json
@@ -31,12 +38,24 @@ interface PluginSecretCipher {
     /** Encrypt [plaintext] with [aad] as additional authenticated data. */
     fun encrypt(aad: ByteArray, plaintext: ByteArray): SealedSecret
 
-    /** Decrypt [sealed]; throws on tamper/wrong key/unavailable keystore. */
+    /**
+     * Decrypt [sealed]. Throws [SecretCipherCorruptException] for tamper/format
+     * corruption and [SecretCipherUnavailableException] when the keystore/cipher
+     * cannot be used (fail-closed).
+     */
     fun decrypt(aad: ByteArray, sealed: SealedSecret): ByteArray
 }
 
 /** Thrown when the platform secret cipher cannot be used (fail-closed, no plaintext fallback). */
 class SecretCipherUnavailableException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * Thrown only for explicit ciphertext corruption (invalid base64/nonce format or
+ * AEAD authentication failure). The vault backs the file up to `.corrupt` and
+ * treats the secret as unset; unexpected platform/key errors must instead be
+ * reported as [SecretCipherUnavailableException].
+ */
+class SecretCipherCorruptException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** Pure-JVM AES-256-GCM cipher (tests and non-Android hosts). */
 class AesGcmSecretCipher(key: ByteArray) : PluginSecretCipher {
@@ -57,12 +76,35 @@ class AesGcmSecretCipher(key: ByteArray) : PluginSecretCipher {
     }
 
     override fun decrypt(aad: ByteArray, sealed: SealedSecret): ByteArray {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        val nonce = Base64.getDecoder().decode(sealed.nonce)
-        if (nonce.size != NONCE_BYTES) throw IllegalArgumentException("invalid nonce")
-        cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(TAG_BITS, nonce))
-        cipher.updateAAD(aad)
-        return cipher.doFinal(Base64.getDecoder().decode(sealed.ciphertext))
+        val nonce = try {
+            Base64.getDecoder().decode(sealed.nonce)
+        } catch (e: IllegalArgumentException) {
+            throw SecretCipherCorruptException("密文 nonce 不是有效 Base64", e)
+        }
+        if (nonce.size != NONCE_BYTES) throw SecretCipherCorruptException("密文 nonce 长度无效")
+        val ciphertext = try {
+            Base64.getDecoder().decode(sealed.ciphertext)
+        } catch (e: IllegalArgumentException) {
+            throw SecretCipherCorruptException("密文不是有效 Base64", e)
+        }
+        if (ciphertext.size < TAG_BITS / 8) throw SecretCipherCorruptException("密文长度无效")
+        val cipher = try {
+            Cipher.getInstance(TRANSFORMATION).also {
+                it.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(TAG_BITS, nonce))
+                it.updateAAD(aad)
+            }
+        } catch (e: GeneralSecurityException) {
+            throw SecretCipherUnavailableException("AES-GCM 解密初始化失败", e)
+        }
+        return try {
+            cipher.doFinal(ciphertext)
+        } catch (e: AEADBadTagException) {
+            throw SecretCipherCorruptException("密文认证失败", e)
+        } catch (e: ShortBufferException) {
+            throw SecretCipherCorruptException("密文长度无效", e)
+        } catch (e: GeneralSecurityException) {
+            throw SecretCipherUnavailableException("AES-GCM 解密失败", e)
+        }
     }
 
     companion object {
@@ -117,9 +159,18 @@ class PluginSecretVault(
             String(plain, StandardCharsets.UTF_8)
         } catch (e: SecretCipherUnavailableException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: SecretCipherCorruptException) {
             backupCorrupt(pluginId)
             null
+        } catch (e: AEADBadTagException) {
+            backupCorrupt(pluginId)
+            null
+        } catch (e: IllegalArgumentException) {
+            backupCorrupt(pluginId)
+            null
+        } catch (e: Exception) {
+            // Unexpected platform/cipher failure: fail closed, keep ciphertext intact.
+            throw SecretCipherUnavailableException(e.message ?: "密钥解密不可用", e)
         }
     }
 
@@ -202,11 +253,19 @@ class PluginSecretVault(
         try {
             Files.createDirectories(dir.toPath())
             val tmp = File(dir, ".${pluginId}.secrets.json.tmp-${System.nanoTime()}")
-            Files.write(tmp.toPath(), Json.encodeToString(JsonElement.serializer(), root as JsonElement).toByteArray(StandardCharsets.UTF_8))
+            val bytes = Json.encodeToString(JsonElement.serializer(), root as JsonElement).toByteArray(StandardCharsets.UTF_8)
+            val tmpPath = tmp.toPath()
+            val targetPath = secretsPath(pluginId).toPath()
             try {
-                Files.move(tmp.toPath(), secretsPath(pluginId).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                Files.write(tmpPath, bytes)
+                FileChannel.open(tmpPath, StandardOpenOption.WRITE).use { it.force(true) }
+                try {
+                    Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING)
+                }
             } catch (e: Exception) {
-                tmp.delete()
+                runCatching { Files.deleteIfExists(tmpPath) }
                 throw e
             }
         } catch (e: Exception) {

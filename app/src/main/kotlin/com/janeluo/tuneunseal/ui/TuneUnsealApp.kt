@@ -665,6 +665,7 @@ fun TuneUnsealApp(
                             onSetSleepAfterCurrent = viewModel::setSleepAfterCurrent,
                             onClearSleepTimer = viewModel::clearSleepTimer,
                             onClearInterruption = viewModel::clearInterruption,
+                            onShowMessage = { text -> showMessage(text) },
                             notificationPermissionState = notificationPermissionState(
                                 Build.VERSION.SDK_INT,
                                 notificationGranted,
@@ -806,6 +807,7 @@ private fun AppNavHost(
     onOpenNotificationSettings: () -> Unit,
     onClearCache: () -> Unit,
     clearingCache: Boolean,
+    onShowMessage: (String) -> Unit,
 ) {
     val back: () -> Unit = {
         if (!navController.popBackStack()) {
@@ -882,7 +884,12 @@ private fun AppNavHost(
                     navController.navigate(Routes.EQUALIZER) { launchSingleTop = true }
                 },
                 onOpenPlugins = { navigateTop(Routes.PLUGINS) },
-                pluginSettingsSlot = { PluginSettingsSlots(viewModel.pluginManager) },
+                pluginSettingsSlot = {
+                    PluginSettingsSlots(
+                        manager = viewModel.pluginManager,
+                        onMessage = onShowMessage,
+                    )
+                },
             )
         }
         composable(Routes.PLUGINS) {

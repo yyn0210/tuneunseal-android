@@ -277,6 +277,8 @@ class PluginHttpHostImpl(
                     audit.append(pluginId, EVENT, hopTarget, decision, "too_many_redirects")
                     return PluginEnvelopes.error("too_many_redirects", "重定向次数超过上限（${policy.maxRedirects} 次）")
                 }
+                // OkHttp's HttpUrl.resolve returns null for non-http(s) or malformed
+                // Location values, so there is one error code: invalid_response.
                 val next = try {
                     url.resolve(location.trim())
                 } catch (_: Exception) {
@@ -285,11 +287,9 @@ class PluginHttpHostImpl(
                     audit.append(pluginId, EVENT, hopTarget, decision, "invalid_response")
                     return PluginEnvelopes.error("invalid_response", "重定向 Location 无效：$location")
                 }
-                val scheme = next.scheme.lowercase(Locale.ROOT)
-                if (scheme != "http" && scheme != "https") {
-                    audit.append(pluginId, EVENT, hopTarget, decision, "invalid_response")
-                    return PluginEnvelopes.error("unsupported_scheme", "重定向目标协议不受支持：${next.scheme}")
-                }
+                // Audit this intermediate hop before following the redirect; the
+                // final hop writes its own status=NNN audit record.
+                audit.append(pluginId, EVENT, hopTarget, decision, "redirect=${response.status}")
                 redirects++
                 when {
                     response.status == 303 -> {
