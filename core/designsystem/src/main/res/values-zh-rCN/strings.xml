@@ -312,6 +312,7 @@
     <string name="library_scan_complete_added">已刷新本地曲库：共 %1$d 首（新增 %2$d 首），跳过 %3$d 首</string>
 
     <!-- M2 playback shell (PRODUCT-153) -->
+    <string name="nav_plugins">插件</string>
     <string name="nav_settings">设置</string>
     <string name="action_open_playlists">播放列表</string>
     <string name="action_play">播放</string>
@@ -475,6 +476,9 @@
     <string name="eq_reset_cd">重置均衡器为默认值</string>
     <string name="settings_equalizer_title">均衡与音效</string>
     <string name="settings_equalizer_desc">10 段均衡器、预设与响度均衡。</string>
+    <string name="settings_section_plugins">插件</string>
+    <string name="settings_plugins_title">插件管理</string>
+    <string name="settings_plugins_desc">安装 .tupkg 插件包，管理权限、配置与审计。</string>
     <string name="eq_band_scale_hint">-12 dB（底部）到 +12 dB（顶部）</string>
     <string name="eq_preset_custom_hint">当前增益与内置预设不一致，已标记为自定义。</string>
     <string name="settings_section_sound">声音</string>

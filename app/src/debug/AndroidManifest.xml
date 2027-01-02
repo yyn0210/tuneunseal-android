@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug builds only: host-call debug entry for plugin methods (ADB / instrumentation).
+         Release builds never declare this receiver. -->
+    <application>
+        <receiver
+            android:name=".debug.PluginCliDebugReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.janeluo.tuneunseal.DEBUG_PLUGIN_CLI" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

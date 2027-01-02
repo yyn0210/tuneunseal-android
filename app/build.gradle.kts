@@ -56,6 +56,7 @@ dependencies {
     implementation(project(":core:online"))
     implementation(project(":core:update"))
     implementation(project(":core:legal"))
+    implementation(project(":core:plugin-host"))
 
     implementation(project(":feature:home"))
     implementation(project(":feature:library"))
@@ -93,10 +94,6 @@ dependencies {
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.espresso.core)
-
-    if (measurePluginHost) {
-        add("implementation", project(":core:plugin-host"))
-    }
 }
 
 tasks.named<org.cyclonedx.gradle.CycloneDxTask>("cyclonedxBom") {

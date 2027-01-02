@@ -2,15 +2,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-      Minimal M2 permission set: notification display (Android 13+), media
-      playback foreground service (Android 14+), and wake lock while playing.
-      No network, storage or location permissions are requested; local files
-      are read through M1 SAF grants or app-accessible file URIs.
+      Minimal permission set: notification display (Android 13+), media
+      playback foreground service (Android 14+), wake lock while playing, and
+      INTERNET for the M4 plugin `http_request` host function only. No storage,
+      media, location or phone permissions are requested; plugin file access
+      goes through SAF tree grants or the app-private plugin-files directory.
     -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="false"

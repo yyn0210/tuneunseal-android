@@ -136,6 +136,12 @@ class AppViewModel(
 
     private val controller = PlaybackControllerHolder.get(application)
 
+    /** M4 plugin host wiring (manager + foreground `ask` prompt controller). */
+    private val pluginHostBinding = com.janeluo.tuneunseal.plugin.PluginHostWiring.get(application)
+    val pluginManager: com.janeluo.tuneunseal.plugin.host.PluginManager get() = pluginHostBinding.manager
+    val pluginPrompter: com.janeluo.tuneunseal.feature.plugins.PluginPermissionPromptController
+        get() = pluginHostBinding.prompter
+
     private val tagSaveCoordinator = TagSaveCoordinator(
         editTags = { trackId, edit -> gateway.editTags(trackId, edit) },
         refreshLibrary = { loadNow() },
