@@ -115,23 +115,32 @@ release engineering (M6), and legal/final acceptance (M7) are not implemented ye
   - `core:plugin-host`: safe `.tupkg` inspection (root `plugin.json` + declared `.wasm` entry +
     optional `icon.png`/`README.md`/`LICENSE`; ≤64 files, ≤64 MiB package/single/total, ≤512 KiB
     manifest, no directory entries/duplicates/zip-slip, `\0asm` magic + Chicory validation);
-    staging + atomic rename install with same-ID overwrite confirmation, scan with invalid-state
-    entries that can be uninstalled, and uninstall cleanup (package, config, encrypted secrets,
-    grants, `disabled_plugins` record) with audit. `PluginManager` provides enable/disable via
-    `settings.json` `disabled_plugins`, manifest-aware grants with validation/normalization,
-    `revokeAllGrants`, config validation/save, secrets set/clear, per-call host ports that re-read
-    grants from disk, and the debug CLI runner. Runtime: Chicory 1.7.5 with full `WasiPreview1`
-    (no preopened dirs/env/args, stdin closed, stdio discarded), fresh `Instance` per call, 30 s
-    timeout with worker isolation, 64 MiB `MemoryLimits`, ABI envelope validation and `log` limits
-    (≤4096 bytes/entry, ≤200 entries, ≤32 KiB, truncation marker).
+    staging + atomic rename install with same-ID overwrite confirmation (backup kept until success,
+    preserved with a readable error if rollback restore fails; staging/partial target cleaned),
+    cached scan with invalid-state entries that can be uninstalled, and uninstall cleanup (package,
+    config, encrypted secrets, grants, `disabled_plugins` record) with audit. `PluginManager`
+    provides enable/disable via `settings.json` `disabled_plugins`, manifest-aware grants with
+    validation/normalization, `revokeAllGrants`, config validation/save (explicit empty required
+    string/path rejected), secrets set/clear, per-call host ports that re-read grants from disk, and
+    the debug CLI runner. Runtime: Chicory 1.7.5 with full `WasiPreview1` (no preopened dirs/env/
+    args, stdin closed, stdio discarded), fresh `WasiPreview1` + `Instance` + `InvocationHostState`
+    per call (no global runtime lock; per-call/thread-isolated state), 30 s timeout with worker
+    isolation, 64 MiB `MemoryLimits`, ABI envelope validation and `log` limits (lines prefixed
+    `[level] `, UTF-8-safe truncation to ≤4096 bytes with `…(已截断)` marker; ≤200 entries / ≤32 KiB
+    with `(日志过多，已截断)` marker; invalid/oversized guest log buffers never fail the call).
   - Host functions: `http_request` (OkHttp 4.12.0, manual redirects up to 5 hops with per-hop
-    allowlist/grant re-check, most-restrictive grant, `NetGuard` blocking localhost/private/loopback/
-    CGNAT/link-local/ULA/multicast/etc. with all DNS answers checked and pinned, 5 s connect/15 s
-    total, 4 MiB response, ≤32 headers, ≤1 MiB body, no system cache/proxy); `config_get` (schema
-    defaults + valid saved non-secret values, secret key names only, ≤16 KiB); `secret_get`
-    (declared secret keys only, ≤8 KiB, AES-256-GCM in `plugin-config/<id>.secrets.json` with
-    AAD `<plugin_id>:<key>`, Android Keystore master key `tuneunseal.plugin.secrets.master.v1`,
-    fail-closed `secret_unavailable` when unavailable, plaintext never on disk/log/audit);
+    allowlist/grant re-check, most-restrictive grant, audit with intermediate `redirect=NNN` and
+    final `status=NNN`/`invalid_response`, `NetGuard` blocking localhost/private/loopback/CGNAT/
+    link-local/ULA/multicast/TEST-NET-1/2/3/benchmark ranges plus 6to4/NAT64 embedded IPv4 with all
+    DNS answers checked and pinned, 5 s connect/15 s total, 4 MiB response, ≤32 headers, ≤1 MiB
+    body, no system cache/proxy; cleartext `http://` is blocked by Android's targetSdk 36 platform
+    policy — no `usesCleartextTraffic` exception — so only `https://` hosts work on device, while
+    JVM tests use `http://localhost` MockWebServer); `config_get` (schema defaults + valid saved
+    non-secret values, secret key names only, ≤16 KiB); `secret_get` (declared secret keys only,
+    ≤8 KiB, AES-256-GCM in `plugin-config/<id>.secrets.json` with AAD `<plugin_id>:<key>`, Android
+    Keystore master key `tuneunseal.plugin.secrets.master.v1`, fail-closed `secret_unavailable` on
+    keystore/unexpected failure preserving the ciphertext file, data corruption only moves the file
+    to `.corrupt*`, fsync + atomic writes, plaintext never on disk/log/audit);
     `file_request` (D-FILE independent virtual roots `/grants/<index>/<relative>` matching the
     persisted grant directory order, rejects `.`/`..`/empty segments/backslashes/NUL/out-of-range
     roots, symlink-escape checks; SAF tree URIs or app-private `filesDir/plugin-files`; read/write
@@ -143,23 +152,35 @@ release engineering (M6), and legal/final acceptance (M7) are not implemented ye
     description/capabilities/network hosts/file permissions/status), invalid-state reasons,
     enable switch, two-step uninstall confirmation, permission editor (per-host/per-file mode chips,
     SAF directory grants, apply, revoke-all confirmation), `ui.config` form (string/number/boolean/
-    enum/path via SAF tree picker/secret write-only with set/clear and never echoed), declarative
-    actions (`{"action":"<id>","config":{...}}`, optional confirm, result/logs dialog), recent
-    audit list, and install wizard (SAF `.tupkg` picker, per-item permission modes + directory
-    grants, overwrite warning/confirm). Declarative UI slots map `sidebar`/`toolbar`/`tools.page`
-    to the Plugins page entries section and `settings.section` to a Settings slot; no HTML/JS/
-    WebView is used and plugins without `ui` render no empty entry. Foreground `ask` prompts use a
-    Compose dialog (allow once / always allow for network hosts / deny, 60 s timeout, cancelled on
-    background); background or non-interactive calls resolve `ask` to `permission_required` plus a
-    deny audit entry. Plugin action calls run on `Dispatchers.IO`, so a pending foreground prompt
-    never blocks the UI thread. en (default) + zh-rCN strings (93 keys each in `feature:plugins`), light/dark
-    Material3 theme, ≥48dp controls, headings/content descriptions, FlowRow wrapping for 2.0x font
-    scale and centered max-width content for wide screens.
+    enum/path — `path_type=file` uses the `OpenDocument` single-file picker, `directory`/`any` use
+    `OpenDocumentTree` — secret write-only with set/clear and never echoed), declarative
+    actions (`{"action":"<id>","config":{...}}`, optional confirm, result/logs dialog; settings-slot
+    results surface via app-level snackbar), recent audit list, and install wizard (SAF `.tupkg`
+    picker, per-item permission modes + directory grants, overwrite warning/confirm). Declarative
+    UI slots map `sidebar`/`toolbar`/`tools.page` to the Plugins page entries section and
+    `settings.section` to a Settings slot; no HTML/JS/WebView is used and plugins without `ui`
+    render no empty entry. Foreground `ask` prompts use a Compose dialog (allow once for the current
+    call / always allow / deny, 25 s timeout — shorter than the 30 s call timeout — cancelled on
+    background); "always allow" is offered only when all matching declared host patterns are
+    effective `ASK` (no overlapping `DENY`), persists ALL matching declared patterns as `allow`, and
+    keeps the dialog open with an error message (`plugins_perm_always_failed`) if persistence fails.
+    Background or non-interactive calls (`PluginInvocation.interactive=false`, including the debug
+    CLI) resolve `ask` to `permission_required` plus a deny audit entry. All manager operations from
+    UI (scan, install preview/install, uninstall, enable, grants, config, secret, slot scans) run on
+    `Dispatchers.IO` with loading/error states, so a pending foreground prompt or disk I/O never
+    blocks the UI thread. en (default) + zh-rCN strings (95 keys each in `feature:plugins`, checked
+    by `PluginStringsParityTest`), light/dark Material3 theme, ≥48dp controls, headings/content
+    descriptions, FlowRow wrapping for 2.0x font scale and centered max-width content for wide
+    screens.
   - Debug-only host call entry (D-CLI): `PluginCliDebugReceiver` in `app/src/debug` exports
     `com.janeluo.tuneunseal.DEBUG_PLUGIN_CLI` (`am broadcast --es command <name> [--es stdin ...]`,
     args via string-array extra `args`), logs JSON result under tag `PluginCliDebug` and returns it
-    as broadcast result; release builds do not include the receiver or any terminal CLI. Android
-    has no desktop-style plugin terminal CLI.
+    as broadcast result; it is protected by the debug-only signature permission
+    `com.janeluo.tuneunseal.permission.DEBUG_PLUGIN_CLI`, so plain `adb shell am broadcast` is
+    rejected and local calls use `adb shell run-as com.janeluo.tuneunseal am broadcast --user 0 ... --receiver-foreground`
+    (or debug instrumentation). CLI runs non-interactively regardless of foreground state. Release
+    builds do not include the receiver, permission or any terminal CLI. Android has no
+    desktop-style plugin terminal CLI.
   - Dependencies: added `okhttp 4.12.0` (runtime), `mockwebserver 4.12.0` (unit tests only) and
     `androidx.documentfile 1.0.0` to the version catalog, SBOM and notices.
 - **Permissions**: the app manifest declares `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
@@ -172,11 +193,14 @@ release engineering (M6), and legal/final acceptance (M7) are not implemented ye
   app-accessible paths; plugin file access uses SAF tree grants or app-private `plugin-files`.
 - **Secrets, backup and migration**: plugin secrets are encrypted with AES-256-GCM under an
   Android Keystore master key that never leaves the Keystore; ciphertext lives in app-private
-  `plugin-config/<id>.secrets.json`. Because `allowBackup="false"` and the Keystore key is not
-  backed up or migrated, secrets do not survive system backup restore, device migration, app data
-  clear, reinstall or factory reset (they show as not set and must be re-entered). If the Keystore
-  is unavailable, reads/writes fail closed with `secret_unavailable`; plaintext is never written
-  to disk, logs, audit or config JSON, and the UI only shows set/not-set with save/clear actions.
+  `plugin-config/<id>.secrets.json` (temp file + fsync + atomic move). Because `allowBackup="false"`
+  and the Keystore key is not backed up or migrated, secrets do not survive system backup restore,
+  device migration, app data clear, reinstall or factory reset (they show as not set and must be
+  re-entered). Data corruption (short ciphertext < 16-byte tag, invalid base64/nonce, AEAD tag/AAD
+  mismatch) moves the file to `.corrupt*` and treats secrets as unset; Keystore/provider
+  unavailability or unexpected failures fail closed with `secret_unavailable` and preserve the
+  ciphertext file. Plaintext is never written to disk, logs, audit or config JSON, and the UI only
+  shows set/not-set with save/clear actions.
 - **M4 default decisions and limits**: D3 Chicory 1.7.5 (no wasmtime switch); D-FILE independent
   `/grants/<index>/<relative>` virtual roots per granted directory; D-ASK foreground dialog /
   background deny+audit; D-CLI debug-only entry; secrets via Android Keystore, not backed up or
@@ -195,20 +219,19 @@ release engineering (M6), and legal/final acceptance (M7) are not implemented ye
   [`docs/m2-design-spec.md`](docs/m2-design-spec.md); M3 design/behavior spec:
   [`docs/m3-design-spec.md`](docs/m3-design-spec.md); M4 design/behavior spec:
   [`docs/m4-design-spec.md`](docs/m4-design-spec.md)
-- **Tests and checks**: 495 JVM unit tests across all modules (core:model 73, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 71, app 75) — M1–M3's
-  418 tests are unchanged and M4 adds 77; debug APK, Android Lint (0 errors; all modules 44
-  warnings: :app 12 incl. debug-only exported receiver and documentfile update notice,
-  core:designsystem 31, feature:settings 1), CycloneDX SBOM/notices (146 components, all
-  Apache-2.0), sensitive scan (261 files, 245 text, 1 allowlisted binary, 15 synthetic wasm
-  fixtures, 0 denylist rules) and scanner regression tests (17 tests) pass locally. Emulator
-  verification for M4 uses the isolated dedicated test AVD `tuneunseal_verify_api34` (API 34
-  x86_64, never the daily emulator) with a local synthetic example `.tupkg`; screenshots, UI
-  hierarchy dumps and state/log excerpts are attached to the PRODUCT-185 validation record, not
-  committed here (no `.tupkg` is ever committed or attached). Emulator verification for M3 (Player
-  spectrum, immersive lyrics + offset persistence + track-switch refresh, Equalizer
-  presets/sliders/dialog/loudness/reset, Settings entry, en/zh, compact/wide) used the same
-  isolated AVD.
+- **Tests and checks**: 517 JVM unit tests across all modules (core:model 74, core:store 68,
+  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 80, feature:plugins 8,
+  app 79) — M1–M3's 418 tests are unchanged and M4 adds 99 (rework +22); debug APK, Android Lint
+  (0 errors; all modules 43 warnings: :app 11, core:designsystem 31, feature:settings 1; version
+  notices vary by environment), CycloneDX SBOM/notices (146 components, all Apache-2.0), sensitive
+  scan (267 files, 249 text, 1 allowlisted binary, 17 synthetic wasm fixtures, 0 denylist rules)
+  and scanner regression tests (17 tests) pass locally. Emulator verification for M4 uses the
+  isolated dedicated test AVD `tuneunseal_verify_api34` (API 34 x86_64, never the daily emulator)
+  with a local synthetic example `.tupkg`; screenshots, UI hierarchy dumps and state/log excerpts
+  are attached to the PRODUCT-185 validation record, not committed here (no `.tupkg` is ever
+  committed or attached). Emulator verification for M3 (Player spectrum, immersive lyrics + offset
+  persistence + track-switch refresh, Equalizer presets/sliders/dialog/loudness/reset, Settings
+  entry, en/zh, compact/wide) used the same isolated AVD.
 - **Release builds** are **unsigned** (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and
   its regression tests
@@ -239,8 +262,11 @@ release engineering (M6), and legal/final acceptance (M7) are not implemented ye
    data clear, reinstall or factory reset. Plugin logs are per-call only (not persisted). The
    offline JVM tests use MockWebServer and synthetic wasm fixtures; real 5-plugin loading/search
    against private `.tupkg` packages is an independent local verification (not in the public repo
-   or CI). Emulator screenshots/UI dumps are cross-checked by the agent (it cannot view rendered
-   images directly).
+   or CI). The debug CLI receiver is protected by a debug-only signature permission, so local
+   verification uses `adb shell run-as com.janeluo.tuneunseal am broadcast --user 0 ...`; plain shell
+   broadcasts are rejected. Android's targetSdk 36 cleartext policy blocks plugin `http://`
+   requests (`http_error`); only `https://` hosts work on device. Emulator screenshots/UI dumps are
+   cross-checked by the agent (it cannot view rendered images directly).
 5. **Known parity differences** are recorded honestly in
    [`docs/parity-differences.md`](docs/parity-differences.md) (D5 pitch behavior, D4 AIFF on the
    measured emulator, no tray/global hotkeys, Android background/SAF constraints, exported
@@ -289,8 +315,8 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 495 total)
-./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 44 warnings = :app 12, core:designsystem 31, feature:settings 1)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 517 total)
+./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 43 warnings = :app 11, core:designsystem 31, feature:settings 1)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
 ./gradlew clean assembleDebug testDebugUnitTest lintDebug sbom
