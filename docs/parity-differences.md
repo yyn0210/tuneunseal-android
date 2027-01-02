@@ -11,8 +11,9 @@ honestly instead of claiming parity.
 - `.tupkg` plugin packages are user-installed at runtime and never shipped in the public repository or
   release artifacts. Plugin runtime uses the v2 manifest/ABI and the five host functions.
 - No account, no telemetry, no ads; local data only unless a user-installed plugin makes a network request.
-- `AUTO_INSTALL_ENABLED=false` in M0; release APK is unsigned and not distributable until signing/key
-  custody is settled.
+- `AUTO_INSTALL_ENABLED=false` in M0; local default release builds remain unsigned, while tag-push
+  releases use the signing path once all four release-signing Secrets are configured (v0.1.1 is the
+  first signed, installable release; v0.1.0 remains historical unsigned).
 
 ## Platform-mapped differences
 

@@ -9,7 +9,7 @@ TuneUnseal Android v0.1.1 是 v0.1.0 之后的首个 **release 签名版**：修
   - `versionCode` 按现有 tag 推送路径的默认值 `1`（与 v0.1.0 相同）。v0.1.0 的 release APK 因未签名不可安装，v0.1.1 是首个已签名、可安装的 release 包。如后续需要递增 `versionCode`，需另行调整 workflow 或通过 `workflow_dispatch` 手动传入 `version_code` 覆盖。
 - 设备范围：Android 9+（`minSdk 28`）；`targetSdk 36`、`compileSdk 36`；arm64-v8a 真机与 x86_64 模拟器
 - 构建工具链（与 v0.1.0 相同）：JDK 17、Gradle 8.14.3、Android Gradle Plugin 8.13.2、Kotlin 2.2.21
-- 发布方式：由 tag `v0.1.1` 推送触发 `.github/workflows/release.yml`（`push: tags: ['v*']`）自动构建并创建 GitHub Release；`workflow_dispatch` 保留为手动重跑入口，同一 tag 的 Release 已存在时 fail-closed（不覆盖）。Release 正文即本文件
+- 发布方式：由 tag `v0.1.1` 推送触发 `.github/workflows/release.yml`（`push: tags: ['v*']`）自动构建并创建 GitHub Release；`workflow_dispatch` 保留为手动重跑入口，同一 tag 的 Release 已存在时 fail-closed（不覆盖）。已发布 Release 正文取自 tag `v0.1.1` 基线 commit `1d8a01597ff6c30ff15683e26d7b0b2e6d5af542` 时的本文件；合并后仓库当前文件在发布后补充了「发布状态」等信息，与 Release 正文不再逐字相同
 
 ## 发布状态
 

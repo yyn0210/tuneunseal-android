@@ -182,6 +182,8 @@ workflow 中的保护措施：
 
 未生成 `tuneunseal-v0.1.0.apk` / `tuneunseal-v0.1.0.aab`（无完整签名 Secrets，符合第 4 节口径）。公开发布记录见 [`docs/releases/v0.1.0.md`](releases/v0.1.0.md)。
 
+说明：`docs/release-notes-v0.1.0.md` 为 v0.1.0 发布时的历史 Release 正文，其中「仓库当前 0 个签名 Secrets」反映发布当时状态；当前仓库已配置全部 4 项 release 签名 Secrets，v0.1.1 已按签名路径发布（见第 10 节与 [`docs/releases/v0.1.1.md`](releases/v0.1.1.md)）。
+
 ## 10. v0.1.1 发布记录（2027-01-02，签名版）
 
 | 项目 | 值 |
@@ -192,7 +194,7 @@ workflow 中的保护措施：
 | Release workflow run | [`53326172143`](https://github.com/yyn0210/tuneunseal-android/actions/runs/53326172143)，**success** |
 | push CI（`main`） | run `53325910028`，**success** |
 | GitHub Release | https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.1，名称 `TuneUnseal Android v0.1.1`，发布时间 `2027-01-02T16:45:03Z`，非 draft、非 prerelease |
-| Release 说明来源 | `docs/release-notes-v0.1.1.md`（Release 正文与仓库文件一致） |
+| Release 说明来源 | `docs/release-notes-v0.1.1.md`（已发布 Release 正文取自 tag `v0.1.1` 基线 commit `1d8a01597ff6c30ff15683e26d7b0b2e6d5af542` 时的文件；合并后仓库当前文件在发布后补充了「发布状态」等信息，与 Release 正文不再逐字相同） |
 | 签名结果 | 仓库已配置完整 4 项 release 签名 Secrets（`RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`，仅列名称）→ **签名路径**：release 签名 APK/AAB + debug 签名预览包，无 `-unsigned` 资产 |
 
 实际 Release 资产（14 项，全部 uploaded；以 GitHub Release 列表与 `SHA256SUMS.txt` 为准）：
