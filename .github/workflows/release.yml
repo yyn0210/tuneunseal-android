@@ -4,9 +4,10 @@ name: Release
 # pushes): pushing a vX.Y.Z tag automatically builds and publishes the GitHub
 # Release. workflow_dispatch with an explicit tag is kept as a manual re-run
 # entry point; an already existing Release for the same tag fails closed and is
-# never overwritten. The `release` environment must not carry protection rules
-# (required reviewers / deployment branch restrictions) that would block tag
-# push publishing; when no protection rules are configured it runs normally.
+# never overwritten. The `release` environment has no protection rules in this
+# repository, so tag-push publishing runs immediately; if protection rules
+# (required reviewers / deployment branch restrictions) are configured later,
+# a tag-push run will wait for approval before publishing.
 on:
   push:
     tags:
@@ -46,8 +47,9 @@ jobs:
     name: Build, verify and publish release
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Keep this environment free of approval/branch protection rules: tag pushes
-    # must publish automatically without waiting for a manual environment gate.
+    # No protection rules are configured here, so tag pushes publish immediately;
+    # if approval/branch protection rules are added later, tag pushes will wait
+    # for approval before continuing.
     environment: release
     permissions:
       contents: write

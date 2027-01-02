@@ -6,7 +6,7 @@
 
 - **主触发为 tag 推送**：`release.yml` 以 `push: tags: ['v*']` 为主触发；推送 `vX.Y.Z` tag 即自动构建并发布 GitHub Release。`workflow_dispatch`（输入 `tag`）仅作为手动重跑入口，不会绕过 Release 已存在时的失败保护。
 - **最小权限**：workflow 顶层 `permissions: contents: read`；只有 `release` job 授予 `contents: write`（用于创建 GitHub Release 与上传资产）。`ci.yml` 保持只读语义，不因发布改动。
-- **environment**：workflow 使用 `environment: release`；**不得**为其配置 Required reviewers / deployment branch restrictions 等会阻止 tag 推送自动发布的保护规则（当前仓库无保护规则，tag 推送后自动运行）。
+- **environment**：workflow 保留 `environment: release`；当前仓库未配置保护规则，tag 推送后立即自动运行并发布。若后续为其配置 Required reviewers / deployment branch restrictions 等保护规则，tag 推送触发的运行会在发布前等待审批（非预期时请移除相应规则）。
 - **fail-closed**：tag 格式（`^v[0-9]+\.[0-9]+\.[0-9]+$`）、tag 存在性、checkout HEAD 与 tag commit 一致、tag 是否位于 `origin/main` 历史、release notes 文件存在性、测试/lint/SBOM/声明检查/敏感扫描、APK 版本名与 versionCode、签名校验、禁止内容检查、Release 资产清单任一不满足都会中止，不创建或覆盖 Release。
 - **禁止覆盖已有 Release**：若目标 tag 的 GitHub Release 已存在，workflow 明确失败（包括 `workflow_dispatch` 重跑与 tag 重推），不静默覆盖。
 - **公开脱敏**：公开仓库、PR、文档、CI 日志与 Release 资产中不得出现 `.tupkg`、keystore、私钥、凭据、真实插件 ID/主机白名单/哈希、私有仓库地址/路径。敏感扫描必须 0 违规。
@@ -129,7 +129,7 @@ workflow 中的保护措施：
 ## 7. 触发方式与安全边界
 
 - **主触发**：`push: tags: ['v*']` 按项目所有者 2027-01-02 指示监听 tag 推送；`workflow_dispatch` 仅保留为手动重跑入口。不要添加 `release`、分支 push 等其他自动触发；调整触发方式需项目所有者明确批准。
-- **environment 保护规则**：`release` environment 不得配置会阻断 tag 推送的 Required reviewers / deployment branch restrictions；需要禁止发布时，应通过 tag 权限/分支保护控制谁能推送 `v*` tag，而不是让 tag 推送停在审批中。
+- **environment 保护规则**：`release` environment 当前无保护规则，tag 推送后立即发布；若配置了 Required reviewers / deployment branch restrictions，tag 推送触发的发布会在审批通过后才继续。需要控制谁能发布时，建议同时通过 tag 权限/分支保护控制 `v*` tag 的推送者，避免 tag 推送长期停在等待审批状态。
 - **`ci.yml` 保持只读**：不要在 `ci.yml` 中添加写权限或 Release 步骤。
 - **已有 Release 保护**：重复推送 tag 或手动 dispatch 重跑时，若 Release 已存在一律 fail-closed，不覆盖已发布资产。
 
@@ -141,7 +141,7 @@ workflow 中的保护措施：
 | 检出或 `Verify tag` 失败 | tag 不存在、HEAD 不一致、tag 不在 `origin/main` 历史中 | 确认 tag 指向合并后的发布基线 commit；不要在未合并分支上发布 |
 | `Missing release notes file` | 缺少 `docs/release-notes-<tag>.md` | 先合并对应发布说明后再打 tag/dispatch |
 | 质量门禁或敏感扫描失败 | 测试/lint/声明/敏感扫描不通过 | 修复并重新合并 `main`，按新提交重打 tag（或经所有者批准的修复流程），不要绕过门禁 |
-| workflow 因 environment 审批停住 | `release` environment 配置了 Required reviewers/分支限制 | 移除阻断 tag 推送的保护规则后重跑 |
+| workflow 因 environment 审批停住 | `release` environment 配置了 Required reviewers/分支限制，tag 推送在等待审批 | 在 environment 审批通过后继续；若非预期，移除保护规则后手动 dispatch 重跑 |
 | 签名 Secrets 不完整（warning，发布未签名包） | 只配置了部分 Secrets | 如预期为未签名可忽略；需正式签名时补齐 4 个 Secrets 后重新 dispatch（发布新 Release 需先处理既有 Release） |
 | `keystore/alias/password could not be opened` | Secret 内容或密码错误 | 在受控环境校验 keystore 后更新 Secrets |
 | Release 已存在 | 该 tag 已有 Release | 不覆盖；由项目经理/所有者决定后续版本号或人工处理 |
