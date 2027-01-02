@@ -4,7 +4,12 @@ Android baseline for TuneUnseal: a local-first music player and tool that does *
 content, audio source, third-party protocol or decryption/export capability. Online search is provided
 only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host permissions.
 
-This repository is at **M4 — plugin host v2 and plugin management**: the M0 engineering, compliance
+**v0.1.0 has been released** (2027-01-02): [TuneUnseal Android v0.1.0](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0)
+covers M0–M4 plus the release workflow and does **not** include M5. The public `main` branch continues
+M5 development (online search, 5-plugin integration, playback cache and downloads); M5 is not part of
+v0.1.0.
+
+The v0.1.0 baseline is **M4 — plugin host v2 and plugin management**: the M0 engineering, compliance
 and CI baseline; M1 local library (M1-A persistent core, M1-B SAF library data layer, M1-C Compose
 local library UI); M2 playback/queue, Media3/MediaSession system integration, Player, Queue and
 Settings pages; M3 LRC lyrics and offsets, full-screen immersive lyrics page, 10-band equalizer/7
@@ -12,10 +17,11 @@ presets/loudness levelling on a Media3 `AudioProcessor` chain, 32-band PCM spect
 page; and M4 `.tupkg` validation/installation, Chicory 1.7.5 ABI v2 runtime, the five host functions
 (http/log/config/secret/file), permissions/audit/config persistence, declarative Compose plugin UI,
 and the plugin management page. Online search/5-plugin integration/downloads (M5), auto-update v2
-(M6) and legal/final acceptance (M7) are not implemented yet. Release engineering currently provides
-the tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: ['v*']` with a
+(M6) and legal/final acceptance (M7) are not implemented yet. Release engineering provides the
+tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: ['v*']` with a
 `workflow_dispatch` manual re-run) used for v0.1.0; see
-[`docs/release-process.md`](docs/release-process.md).
+[`docs/release-process.md`](docs/release-process.md) and the public release record
+[`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
 ## Status and scope (M0 + M1 + M2 + M3 + M4)
 
@@ -315,11 +321,53 @@ docs/adr/                    Architecture decision records
 docs/m2-design-spec.md       M2 design and behavior specification
 docs/m3-design-spec.md       M3 lyrics/DSP/spectrum design and behavior specification
 docs/m4-design-spec.md       M4 plugin host v2 and plugin management design and behavior specification
-docs/release-process.md      Tag-push GitHub Release runbook, signing secrets and post-release checks
+docs/release-process.md      Tag-push GitHub Release runbook, signing secrets, v0.1.0 release record and post-release checks
 docs/release-notes-v0.1.0.md Release notes used by the tag-push release workflow for v0.1.0
+docs/releases/v0.1.0.md      Public v0.1.0 release record (tag, commit, workflow run, assets, scope, checksums)
 docs/spikes/                 Recorded generic spike conclusions
 docs/parity-differences.md   Desktop v0.6.1 vs Android differences and test parity
 ```
+
+## Releases
+
+**v0.1.0 has been released** on 2027-01-02:
+[TuneUnseal Android v0.1.0](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0)
+(published `2027-01-02T10:44:42Z`; tag `v0.1.0` at commit `189276c9c11eeac5f6ea916f00717f4d2ec5b8e8`;
+release workflow run [`53285807614`](https://github.com/yyn0210/tuneunseal-android/actions/runs/53285807614)
+**success**; `main` push CI run `53285760101` **success**). v0.1.0 covers M0–M4 plus the release
+workflow and does **not** include M5 (online search/5-plugin integration/playback cache/downloads),
+M6 auto-update v2 or M7. M5 is the current development line and is not part of v0.1.0. See
+[`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md) for the public release record.
+
+The repository currently has 0 release-signing Secrets, so v0.1.0 was published as an **unsigned
+release APK/AAB plus a debug-signed preview APK**. The 14 actual Release assets (authoritative list:
+the GitHub Release page and `SHA256SUMS.txt`) are:
+
+- `tuneunseal-v0.1.0-unsigned.apk` — unsigned release APK (R8 minified + resource shrunk);
+  **not directly installable** (`INSTALL_PARSE_FAILED_NO_CERTIFICATES`), only for size/content checks
+  and later signing preparation
+- `tuneunseal-v0.1.0-unsigned.aab` — unsigned Android App Bundle (not installable)
+- `tuneunseal-v0.1.0-debug.apk` — **debug-signed preview package**: installable for preview only,
+  debuggable, contains the debug-only `PluginCliDebugReceiver`, **not production-signed** and not for
+  distribution
+- `tuneunseal-v0.1.0-sbom-app.json`, `tuneunseal-v0.1.0-sbom-plugin-host.json` — CycloneDX SBOMs
+- `THIRD_PARTY_NOTICES.md`, `LICENSE`, `NOTICE`, `PRIVACY.md`, `TERMS.md`, `COPYRIGHT.md`,
+  `TAKEDOWN.md`, `SECURITY.md` — third-party notices and compliance documents
+- `SHA256SUMS.txt` — SHA-256 checksums for every other asset
+
+`tuneunseal-v0.1.0.apk` and `tuneunseal-v0.1.0.aab` are **not generated** because no complete set of
+release-signing Secrets is configured; signed assets (`tuneunseal-<tag>.apk`/`.aab`) are produced only
+by future tag releases once all four Secrets are configured. Verify downloaded assets with
+`SHA256SUMS.txt`:
+
+```bash
+sha256sum -c SHA256SUMS.txt        # Linux
+shasum -a 256 -c SHA256SUMS.txt    # macOS
+```
+
+Use the GitHub Release asset list and `SHA256SUMS.txt` as the authoritative source for assets and
+checksums. See [`docs/release-process.md`](docs/release-process.md) for the runbook and
+[`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md) for the release notes.
 
 ## Building
 
@@ -520,6 +568,9 @@ instrumentation.
 - [`docs/m2-design-spec.md`](docs/m2-design-spec.md)
 - [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
 - [`docs/m4-design-spec.md`](docs/m4-design-spec.md)
+- [`docs/release-process.md`](docs/release-process.md)
+- [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md)
+- [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md)
 - [`docs/parity-differences.md`](docs/parity-differences.md)
 - [`docs/spikes/0001-chicory-art.md`](docs/spikes/0001-chicory-art.md)
 - Desktop alignment plan and full internal spike/validation evidence: Multica internal records and
