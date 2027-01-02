@@ -1,0 +1,145 @@
+# TuneUnseal Android 发布流程（Release Runbook）
+
+本手册描述如何通过手动触发的 GitHub Release workflow（`.github/workflows/release.yml`）构建并发布 TuneUnseal Android 版本（如 `v0.1.0`）。发布审批采用「手动 `workflow_dispatch` 即人工审批」的口径；**禁止 tag 自动发布**。
+
+## 1. 原则与权限边界
+
+- **仅手动触发**：`release.yml` 只有 `workflow_dispatch` 触发器，不配置 `push: tags`；在仓库上创建/推送 tag 不会自动发布，必须由维护者在 GitHub Actions 页面手动运行 workflow。
+- **最小权限**：workflow 顶层 `permissions: contents: read`；只有 `release` job 授予 `contents: write`（用于创建 GitHub Release 与上传资产）。`ci.yml` 保持只读语义，不因发布改动。
+- **人工审批**：手动 dispatch 即视为人工审批。workflow 使用 `environment: release`；可在仓库 Settings → Environments 中为 `release` 配置 Required reviewers / 分支限制以增加第二道审批，未配置保护规则时 workflow 正常执行。
+- **fail-closed**：tag 格式、tag 存在性、tag 是否位于 `origin/main` 历史、release notes 文件存在性、测试/lint/SBOM/声明检查/敏感扫描、APK 版本名与 versionCode、签名校验、禁止内容检查、Release 资产清单任一不满足都会中止，不创建或覆盖 Release。
+- **禁止覆盖已有 Release**：若目标 tag 的 GitHub Release 已存在，workflow 明确失败，不静默覆盖。
+- **公开脱敏**：公开仓库、PR、文档、CI 日志与 Release 资产中不得出现 `.tupkg`、keystore、私钥、凭据、真实插件 ID/主机白名单/哈希、私有仓库地址/路径。敏感扫描必须 0 违规。
+
+## 2. 发布前准备
+
+1. 待发布 PR 已通过代码审查与独立验证并合并到 `main`，`main` 的 push CI 为 success。
+2. 确认发布范围与版本号：公开仓库中每个版本新增/更新 `docs/release-notes-v<X.Y.Z>.md`（例如 `docs/release-notes-v0.1.0.md`）；workflow 在 tag 对应的提交中查找该文件，缺失即失败。
+3. 确认 `main` HEAD 即发布基线：`git fetch origin main && git rev-parse origin/main`。
+4. 如采用正式签名，先按第 5 节配置好 4 个 Secrets（全部配置才启用签名；缺失或不完整时按未签名路径发布并打印 warning）。
+5. 发布前本地可选自检（无签名路径）：
+
+   ```bash
+   ./gradlew testDebugUnitTest lintDebug sbom --console=plain
+   python3 tools/generate_third_party_notices.py --check
+   python3 tools/sensitive_scan.py
+   python3 tools/test_sensitive_scan.py
+   ./gradlew :app:assembleRelease :app:bundleRelease :app:assembleDebug -PversionName=0.1.0 -PversionCode=1 --console=plain
+   ```
+
+## 3. 发布步骤（以 `v0.1.0` 为例）
+
+### 3.1 在 `main` 上创建 tag
+
+由项目经理/维护者在确认合并后的 `main` HEAD 上创建并推送 tag（不通过 workflow 创建，也不使用 force-push）：
+
+```bash
+git checkout main
+git pull --ff-only origin main
+git tag -a v0.1.0 -m "TuneUnseal Android v0.1.0"
+git push origin v0.1.0
+git ls-remote origin refs/tags/v0.1.0
+```
+
+注意：tag 必须是 `vMAJOR.MINOR.PATCH` 格式（正则 `^v[0-9]+\.[0-9]+\.[0-9]+$`），其 commit 必须已经位于 `origin/main` 历史中；从尚未合并的分支打 tag 会被 workflow 拒绝。
+
+### 3.2 手动触发 Release workflow
+
+GitHub 仓库 → Actions → **Release** → **Run workflow**：
+
+| 输入 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `tag` | 是 | — | 已存在于 `origin/main` 上的 tag，例如 `v0.1.0`；去掉前缀 `v` 作为 `versionName`（`0.1.0`） |
+| `version_code` | 否 | `1` | Android `versionCode`（正整数）；实际值会打印在工作流日志中 |
+| `prerelease` | 否 | `false` | 勾选后 Release 标记为 prerelease |
+| `draft` | 否 | `false` | 勾选后 Release 创建为草稿（不上线） |
+
+workflow 依次执行：
+
+1. 校验输入与 tag 格式，检出 `refs/tags/<tag>`（完整历史），确认 `HEAD` 与 tag commit 一致，并确认其为 `origin/main` 的祖先；确认 `docs/release-notes-<tag>.md` 存在。
+2. 安装平台/build-tools 36，运行质量门禁：`testDebugUnitTest`、`lintDebug`、`sbom`、`generate_third_party_notices.py --check`、`sensitive_scan.py`、`test_sensitive_scan.py`。
+3. 检查签名 Secrets：无 Secrets 或不完整 → 不启用签名（不完整时输出 warning），走未签名路径；4 个 Secrets 齐全 → 在 `$RUNNER_TEMP` 解码 keystore 并签名。
+4. 以 `-PversionName=<X.Y.Z> -PversionCode=<n>` 构建 `:app:assembleRelease`、`:app:bundleRelease`、`:app:assembleDebug`。
+5. 用 `aapt dump badging` 校验 release APK 的 `versionName=0.1.0`、debug APK 的 `versionName=0.1.0-debug` 且 `versionCode` 一致；签名路径用 `apksigner verify --verbose --print-certs` 校验 APK、`jarsigner -verify` 校验 AAB；未签名路径确认 release APK 确实未签名。
+6. 检查 APK/AAB 内无 `.tupkg`、`plugin.wasm`、keystore/私钥文件，工作区内无残留 keystore；在 `$RUNNER_TEMP/release-assets` 暂存资产并生成 `SHA256SUMS.txt`。
+7. `gh release create "$TAG"`（`GH_TOKEN: ${{ github.token }}`，`--notes-file docs/release-notes-<tag>.md`，按输入设置 `--prerelease`/`--draft`）上传全部资产；随后用 `gh release view --json assets` 核对已发布资产与预期清单完全一致。
+8. `if: always()` 清理临时 keystore；上传 lint/SBOM 等报告 artifact（`release-reports`，保留 14 天）。
+
+### 3.3 事后核对
+
+发布完成后核对以下项目（建议由非触发者复核）：
+
+- [ ] Release 标题/说明来自 `docs/release-notes-v0.1.0.md`，prerelease/draft 状态符合预期。
+- [ ] 资产清单完整：`tuneunseal-v0.1.0-unsigned.apk`（或已签名时的 `tuneunseal-v0.1.0.apk`）、`tuneunseal-v0.1.0-debug.apk`、对应 `.aab`、两个 SBOM JSON、`THIRD_PARTY_NOTICES.md`、`LICENSE`/`NOTICE`/合规文档、`SHA256SUMS.txt`。
+- [ ] 下载资产后校验：`sha256sum -c SHA256SUMS.txt` 通过。
+- [ ] `aapt dump badging <release.apk> | head -1` 显示 `versionName='0.1.0'`、`versionCode='1'`；debug 包显示 `versionName='0.1.0-debug'`。
+- [ ] 签名路径：`apksigner verify --verbose --print-certs <apk>` 显示证书指纹与预期发布证书一致；未签名路径：release APK 无法安装属于预期，直接安装预览请使用 `tuneunseal-v0.1.0-debug.apk`（debug 签名、仅预览）。
+- [ ] Release 资产中无 `.tupkg`/keystore/私钥/私有信息；workflow 日志中无密码或 keystore 内容。
+- [ ] 在本任务指定的隔离测试设备上，用 debug 预览包做一次冒烟安装/启动（不要使用日常模拟器）。
+
+## 4. 资产命名口径
+
+| 情形 | APK | AAB |
+| --- | --- | --- |
+| 未配置签名 Secrets（默认） | `tuneunseal-<tag>-unsigned.apk`（未签名，不可直接安装） | `tuneunseal-<tag>-unsigned.aab`（仅用于后续签名准备） |
+| 已配置完整签名 Secrets | `tuneunseal-<tag>.apk`（release 签名，可安装） | `tuneunseal-<tag>.aab`（已签名） |
+| 始终附带 | `tuneunseal-<tag>-debug.apk`（debug 签名预览包，含 debug-only 调试入口，非生产签名） | — |
+
+无论哪种情形都生成 `SHA256SUMS.txt`（覆盖除自身外的全部上传资产）。其他固定资产：`tuneunseal-<tag>-sbom-app.json`、`tuneunseal-<tag>-sbom-plugin-host.json`、`THIRD_PARTY_NOTICES.md`、`LICENSE`、`NOTICE`、`PRIVACY.md`、`TERMS.md`、`COPYRIGHT.md`、`TAKEDOWN.md`、`SECURITY.md`。
+
+## 5. Release 签名 Secrets（可选）
+
+默认仓库没有任何 keystore 或签名密钥，产出未签名 release APK。若需正式签名，在 GitHub 仓库 Settings → Secrets and variables → Actions 配置以下 4 个 Repository secrets（**全部 4 个齐全才启用签名；缺失或不完整时 workflow 按未签名路径发布并输出 warning**）：
+
+| Secret | 含义 |
+| --- | --- |
+| `RELEASE_KEYSTORE_BASE64` | release keystore（JKS/PKCS12）文件的 Base64 编码（单行，无换行） |
+| `RELEASE_KEYSTORE_PASSWORD` | keystore 密码 |
+| `RELEASE_KEY_ALIAS` | 发布密钥 alias |
+| `RELEASE_KEY_PASSWORD` | 密钥密码 |
+
+本地准备（请勿把 keystore、密码或包含密钥的临时文件提交/上传；仅在受控机器上操作）：
+
+```bash
+base64 -w0 /secure/path/release.keystore > /secure/path/release.keystore.b64
+# 把文件内容填入 GitHub Secret RELEASE_KEYSTORE_BASE64，然后删除临时文件
+```
+
+workflow 中的保护措施：
+
+- Secrets 只注入「Prepare optional release signing」与构建步骤的环境变量；GitHub 对日志中的 secret 值做掩码，workflow 自身不打印任何密码/keystore 内容，`keytool -list` 与 `apksigner` 输出均不包含密码。
+- 单独校验 keystore 可打开（`keytool -list -storepass:env`），别名/密码错误时在构建前 fail-closed。
+- keystore 仅在运行时解码到 `$RUNNER_TEMP/tuneunseal-release.keystore`（`umask 077` + `chmod 600`），不写入工作区、artifact 或 Release；`if: always()` 步骤删除临时文件。
+- Gradle 侧（`app/build.gradle.kts`）只有在 4 个输入齐全时才创建 `release` signingConfig；缺省保持未签名，本地直接传入部分输入会 fail-closed 失败，不会静默使用错误签名。
+- 构建前后均检查工作区、APK/AAB 内无 keystore/私钥/插件文件。
+
+### 轮换与清理
+
+- **轮换密钥**：生成新的 keystore → 一次性更新 4 个 Secrets（避免长期处于部分配置状态，部分配置会输出 warning 并发布未签名包）→ 在下一个版本 tag 上触发发布并核对 `apksigner` 证书指纹。已发布的历史 Release 资产不会自动重签；如需重签，按新版本发布，不覆盖旧 tag 的 Release。
+- **撤销/移除**：在仓库 Secrets 中删除 4 个 Secret（或整体删除），workflow 将回到未签名路径；同时在签名密钥的保管处（如 Play App Signing 或自管密钥库）按密钥管理规定吊销/替换。轮换/清理后检查最近一次 workflow 日志与 Release 资产，确认无旧密钥残留。
+- **密钥保管**：keystore 原件与密码只存放在受控密钥库/密码管理器中，与公开仓库分离；不要放进 PR 描述、issue 评论、附件或仓库文件。
+
+## 6. 未签名与 debug 预览口径
+
+- 未配置 Secrets 时，`tuneunseal-<tag>-unsigned.apk` 不能直接安装（Android 拒绝未签名 APK），仅用于体积/内容核对、后续签名或商店上传准备。`AppConfig.AUTO_INSTALL_ENABLED=false` 保持不变。
+- 为便于直接安装预览，workflow 始终构建并上传 `tuneunseal-<tag>-debug.apk`。该包由 Android debug key 签名，可安装仅用于预览；它 debuggable、体积更大，并包含 debug-only 的 `PluginCliDebugReceiver` 调试入口（受 debug-only 签名权限保护），**不是生产签名，不用于正式分发**。
+- 发布说明与 Release 文案必须如实写明上述差异，不把未签名包描述为可安装，也不把 debug 包描述为正式发布包。
+
+## 7. 禁止 tag 自动发布
+
+- 不要在 `release.yml` 中添加 `push: tags`、`release` 或其他自动触发；它必须保持 `workflow_dispatch` 手动触发。
+- 不要在 `ci.yml` 中添加写权限或 Release 步骤；CI 保持只读。
+- 如需额外发布审批，通过 `release` environment 的 Required reviewers 实现，而不是改成 tag 自动触发。任何降低该安全口径的改动都需要项目所有者明确批准。
+
+## 8. 常见失败与处置
+
+| 现象 | 原因 | 处置 |
+| --- | --- | --- |
+| `Invalid tag` / `version_code` 失败 | 输入不符合 `vX.Y.Z` 或非正整数 | 修正输入后重新 dispatch（尚未产生发布） |
+| 检出或 `Verify tag` 失败 | tag 不存在、HEAD 不一致、tag 不在 `origin/main` 历史中 | 确认 tag 推在合并后的 `main` 上；不要在未合并分支上发布 |
+| `Missing release notes file` | 缺少 `docs/release-notes-<tag>.md` | 先合并对应发布说明后再打 tag/dispatch |
+| 质量门禁或敏感扫描失败 | 测试/lint/声明/敏感扫描不通过 | 修复并重新合并 `main`，按新提交重打 tag（或经所有者批准的修复流程），不要绕过门禁 |
+| 签名 Secrets 不完整（warning，发布未签名包） | 只配置了部分 Secrets | 如预期为未签名可忽略；需正式签名时补齐 4 个 Secrets 后重新 dispatch（发布新 Release 需先处理既有 Release） |
+| `keystore/alias/password could not be opened` | Secret 内容或密码错误 | 在受控环境校验 keystore 后更新 Secrets |
+| Release 已存在 | 该 tag 已有 Release | 不覆盖；由项目经理/所有者决定后续版本号或人工处理 |
+| 已发布资产与预期不一致 | 上传遗漏或命名变更 | 检查 `release-reports` artifact 与日志，确认原因后按流程补发新版本；不静默覆盖 |

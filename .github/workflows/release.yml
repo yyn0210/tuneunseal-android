@@ -1,0 +1,370 @@
+name: Release
+
+# Manual-only release workflow (plan §5.8): tags never trigger a release
+# automatically. A maintainer creates the tag on main and explicitly dispatches
+# this workflow, which is the human approval for publishing. The `release`
+# environment is referenced so extra protection rules (required reviewers) can
+# be added in repository settings without editing this file; when no protection
+# rules are configured the job runs normally.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (must already exist on origin/main), e.g. v0.1.0'
+        required: true
+        type: string
+      version_code:
+        description: 'Android versionCode override (positive integer, default 1)'
+        required: false
+        default: '1'
+        type: string
+      prerelease:
+        description: 'Mark the GitHub Release as a prerelease'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: 'Create the GitHub Release as a draft'
+        required: false
+        default: false
+        type: boolean
+
+# Least privilege by default; only the release job gets contents: write.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, verify and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Validate dispatch inputs
+        env:
+          TAG: ${{ inputs.tag }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid tag '${TAG}': expected vMAJOR.MINOR.PATCH (e.g. v0.1.0)"
+            exit 1
+          fi
+          if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid version_code '${VERSION_CODE}': expected a positive integer"
+            exit 1
+          fi
+          echo "Dispatch inputs: tag=${TAG}, versionName=${TAG#v}, versionCode=${VERSION_CODE}"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag exists on main and matches checked-out HEAD
+        env:
+          TAG: ${{ inputs.tag }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid tag: ${TAG}"
+            exit 1
+          fi
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" > /dev/null; then
+            echo "::error::Tag ${TAG} does not exist in the repository"
+            exit 1
+          fi
+          TAG_COMMIT="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          HEAD_COMMIT="$(git rev-parse HEAD)"
+          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+            echo "::error::Checked-out HEAD ${HEAD_COMMIT} does not match tag ${TAG} (${TAG_COMMIT})"
+            exit 1
+          fi
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/main; then
+            echo "::error::Tag ${TAG} (${TAG_COMMIT}) is not an ancestor of origin/main"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          NOTES_FILE="docs/release-notes-${TAG}.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            echo "::error::Missing release notes file ${NOTES_FILE} for tag ${TAG}"
+            exit 1
+          fi
+          {
+            echo "TAG=${TAG}"
+            echo "RELEASE_VERSION=${VERSION}"
+            echo "RELEASE_VERSION_CODE=${VERSION_CODE}"
+            echo "RELEASE_NOTES_FILE=${NOTES_FILE}"
+          } >> "$GITHUB_ENV"
+          echo "Verified tag ${TAG} at ${TAG_COMMIT}: versionName=${VERSION}, versionCode=${VERSION_CODE}, notes=${NOTES_FILE}"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      # GitHub-hosted Ubuntu runners ship the Android SDK (ANDROID_HOME) with
+      # accepted licenses. android-actions/setup-android@v3 currently fails on
+      # the removed "tools" package, so only install the two packages we need.
+      - name: Install platform 36 and build-tools
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | head -n 1)"
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Setup Gradle wrapper
+        run: chmod +x ./gradlew
+
+      - name: Quality gates (tests, lint, SBOM)
+        run: ./gradlew testDebugUnitTest lintDebug sbom --console=plain
+
+      - name: Verify THIRD_PARTY_NOTICES.md is current
+        run: python3 tools/generate_third_party_notices.py --check
+
+      - name: Fail-closed sensitive artifact and secret scan
+        run: python3 tools/sensitive_scan.py
+
+      - name: Sensitive scan regression tests
+        run: python3 tools/test_sensitive_scan.py
+
+      - name: Prepare optional release signing
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          present=0
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [ -n "${!name:-}" ]; then
+              present=$((present + 1))
+            fi
+          done
+          if [ "$present" -eq 0 ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets are not configured; producing an unsigned release APK and a debug-signed preview APK."
+            exit 0
+          fi
+          if [ "$present" -ne 4 ]; then
+            echo "::warning::Incomplete release signing secrets (${present}/4 present): configure all of RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD or none; publishing unsigned release artifacts"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          KEYSTORE_PATH="${RUNNER_TEMP}/tuneunseal-release.keystore"
+          (
+            umask 077
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          )
+          chmod 600 "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Decoded release keystore is empty"
+            exit 1
+          fi
+          # Fail closed early when the keystore, alias or passwords are wrong.
+          # Never print the keystore contents or passwords.
+          if ! keytool -list -keystore "$KEYSTORE_PATH" \
+            -storepass:env RELEASE_KEYSTORE_PASSWORD \
+            -alias "$RELEASE_KEY_ALIAS" > /dev/null 2>&1; then
+            echo "::error::Configured release keystore/alias/password could not be opened"
+            exit 1
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "keystore_path=${KEYSTORE_PATH}" >> "$GITHUB_OUTPUT"
+          echo "Release signing secrets are configured; release APK and AAB will be signed."
+
+      - name: Build release and debug APKs
+        env:
+          TUNEUNSEAL_RELEASE_KEYSTORE: ${{ steps.signing.outputs.keystore_path }}
+          TUNEUNSEAL_RELEASE_KEYSTORE_PASSWORD: ${{ steps.signing.outputs.enabled == 'true' && secrets.RELEASE_KEYSTORE_PASSWORD || '' }}
+          TUNEUNSEAL_RELEASE_KEY_ALIAS: ${{ steps.signing.outputs.enabled == 'true' && secrets.RELEASE_KEY_ALIAS || '' }}
+          TUNEUNSEAL_RELEASE_KEY_PASSWORD: ${{ steps.signing.outputs.enabled == 'true' && secrets.RELEASE_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          echo "Building tag=${TAG} versionName=${RELEASE_VERSION} versionCode=${RELEASE_VERSION_CODE}"
+          ./gradlew :app:assembleRelease :app:bundleRelease :app:assembleDebug \
+            -PversionName="${RELEASE_VERSION}" \
+            -PversionCode="${RELEASE_VERSION_CODE}" \
+            --console=plain
+
+      - name: Verify APK version/signature and stage release assets
+        id: stage
+        env:
+          SIGNED: ${{ steps.signing.outputs.enabled }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BUILD_TOOLS_DIR="$(find "$SDK_ROOT/build-tools" -maxdepth 1 -mindepth 1 -type d -name '36.0.0' | head -n 1)"
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            BUILD_TOOLS_DIR="$(find "$SDK_ROOT/build-tools" -maxdepth 1 -mindepth 1 -type d | LC_ALL=C sort | tail -n 1)"
+          fi
+          AAPT="${BUILD_TOOLS_DIR}/aapt"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          if [ ! -x "$AAPT" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::aapt/apksigner not found under ${BUILD_TOOLS_DIR}"
+            exit 1
+          fi
+
+          if [ "$SIGNED" = "true" ]; then
+            RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+            ASSET_APK="tuneunseal-${TAG}.apk"
+            ASSET_AAB="tuneunseal-${TAG}.aab"
+          else
+            RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+            ASSET_APK="tuneunseal-${TAG}-unsigned.apk"
+            ASSET_AAB="tuneunseal-${TAG}-unsigned.aab"
+          fi
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_AAB="app/build/outputs/bundle/release/app-release.aab"
+          for f in "$RELEASE_APK" "$DEBUG_APK" "$RELEASE_AAB"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing build output: $f"
+              exit 1
+            fi
+          done
+
+          check_badging() {
+            local apk="$1" expected_name="$2" expected_code="$3" label="$4"
+            local badging line
+            badging="$("$AAPT" dump badging "$apk" | head -n 1)"
+            echo "${label} badging: ${badging}"
+            line="$(printf '%s\n' "$badging" | sed -n "s/.* versionName='\([^']*\)'.*/\1/p")"
+            local actual_name="$line"
+            line="$(printf '%s\n' "$badging" | sed -n "s/.* versionCode='\([^']*\)'.*/\1/p")"
+            local actual_code="$line"
+            if [ "$actual_name" != "$expected_name" ] || [ "$actual_code" != "$expected_code" ]; then
+              echo "::error::${label} version mismatch: expected ${expected_name} (${expected_code}), got ${actual_name} (${actual_code})"
+              exit 1
+            fi
+          }
+          check_badging "$RELEASE_APK" "$RELEASE_VERSION" "$RELEASE_VERSION_CODE" "release APK"
+          check_badging "$DEBUG_APK" "${RELEASE_VERSION}-debug" "$RELEASE_VERSION_CODE" "debug APK"
+
+          if [ "$SIGNED" = "true" ]; then
+            echo "APK signature check:"
+            "$APKSIGNER" verify --verbose --print-certs "$RELEASE_APK"
+            echo "AAB signature check (jarsigner; apksigner only verifies APK files):"
+            if ! unzip -Z1 "$RELEASE_AAB" | grep -qE '^META-INF/[^/]+\.(RSA|EC|DSA)$'; then
+              echo "::error::Release AAB has no META-INF signature block"
+              exit 1
+            fi
+            jarsigner -verify "$RELEASE_AAB"
+            jarsigner -verify -verbose -certs "$RELEASE_AAB" | grep -A2 'X.509' | head -n 9 || true
+          else
+            if "$APKSIGNER" verify "$RELEASE_APK" > /dev/null 2>&1; then
+              echo "::error::Expected an unsigned release APK, but it carries a signature"
+              exit 1
+            fi
+            echo "Confirmed release APK is unsigned as expected."
+          fi
+          echo "Debug preview APK signature check:"
+          "$APKSIGNER" verify --print-certs "$DEBUG_APK" > /dev/null
+          echo "Debug preview APK is debug-signed."
+
+          # Ensure no plugin packages or signing material ended up in the artifacts.
+          for artifact in "$RELEASE_APK" "$RELEASE_AAB" "$DEBUG_APK"; do
+            if unzip -Z1 "$artifact" | grep -qiE '(^|/)([^/]*\.tupkg|plugin\.wasm|[^/]*\.(jks|keystore|p12|pfx|pem|key))$'; then
+              echo "::error::Forbidden plugin or signing material entry found inside ${artifact}"
+              exit 1
+            fi
+          done
+          if find . -path ./.git -prune -o \( -name '*.keystore' -o -name '*.jks' \) -print | grep -q .; then
+            echo "::error::A keystore or jks file is present in the workspace"
+            exit 1
+          fi
+
+          ASSETS="${RUNNER_TEMP}/release-assets"
+          rm -rf "$ASSETS"
+          mkdir -p "$ASSETS"
+          cp "$RELEASE_APK" "$ASSETS/$ASSET_APK"
+          cp "$DEBUG_APK" "$ASSETS/tuneunseal-${TAG}-debug.apk"
+          cp "$RELEASE_AAB" "$ASSETS/$ASSET_AAB"
+          cp app/build/reports/cyclonedx/bom.json "$ASSETS/tuneunseal-${TAG}-sbom-app.json"
+          cp core/plugin-host/build/reports/cyclonedx/bom.json "$ASSETS/tuneunseal-${TAG}-sbom-plugin-host.json"
+          cp THIRD_PARTY_NOTICES.md LICENSE NOTICE PRIVACY.md TERMS.md COPYRIGHT.md TAKEDOWN.md SECURITY.md "$ASSETS/"
+          (
+            cd "$ASSETS"
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+            find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort > "${RUNNER_TEMP}/expected-assets.txt"
+          )
+          echo "Staged release assets:"
+          cat "${RUNNER_TEMP}/expected-assets.txt"
+          echo "SHA256SUMS.txt:"
+          cat "$ASSETS/SHA256SUMS.txt"
+
+      - name: Create GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          ASSETS="${RUNNER_TEMP}/release-assets"
+          if [ ! -f "$RELEASE_NOTES_FILE" ]; then
+            echo "::error::Missing release notes file: ${RELEASE_NOTES_FILE}"
+            exit 1
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::GitHub Release for ${TAG} already exists; refusing to overwrite"
+            exit 1
+          fi
+          ARGS=("$TAG" "$ASSETS"/* --title "TuneUnseal Android ${TAG}" --notes-file "$RELEASE_NOTES_FILE" --verify-tag)
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            ARGS+=(--draft)
+          fi
+          gh release create "${ARGS[@]}"
+
+          gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort > "${RUNNER_TEMP}/actual-assets.txt"
+          if ! diff -u "${RUNNER_TEMP}/expected-assets.txt" "${RUNNER_TEMP}/actual-assets.txt"; then
+            echo "::error::Published release assets differ from the staged asset list"
+            exit 1
+          fi
+          echo "Verified GitHub Release ${TAG} assets:"
+          cat "${RUNNER_TEMP}/actual-assets.txt"
+
+      - name: Clean up temporary signing material
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP:-/tmp}/tuneunseal-release.keystore"
+          rm -f "${RUNNER_TEMP:-/tmp}/apksigner-verify.txt"
+
+      - name: Upload build reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-reports
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.txt
+            app/build/reports/cyclonedx/bom.json
+            core/plugin-host/build/reports/cyclonedx/bom.json
