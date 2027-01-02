@@ -28,6 +28,7 @@ data class PluginRuntimeLimits(
         require(memoryLimitBytes % PAGE_SIZE == 0L) { "memoryLimitBytes must be a multiple of 64 KiB" }
         require(memoryLimitBytes / PAGE_SIZE <= Int.MAX_VALUE) { "memoryLimitBytes too large" }
         require(maxRequestBytes > 0 && maxResultBytes > 0 && maxLogEntries > 0 && maxLogBytes > 0)
+        require(maxLogMessageBytes > 0) { "maxLogMessageBytes must be positive" }
     }
 
     val memoryLimitPages: Int get() = (memoryLimitBytes / PAGE_SIZE).toInt()

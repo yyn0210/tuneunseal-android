@@ -69,6 +69,8 @@ fun SettingsScreen(
     onOpenNotificationSettings: () -> Unit,
     onClearCache: () -> Unit,
     onOpenEqualizer: () -> Unit = {},
+    onOpenPlugins: (() -> Unit)? = null,
+    pluginSettingsSlot: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showModeSheet by remember { mutableStateOf(false) }
@@ -77,6 +79,7 @@ fun SettingsScreen(
     val modeLabel = playModeLabel(snapshot.mode)
     val speedLabel = playbackSpeedLabel(snapshot.speed)
     val equalizerTitle = stringResource(R.string.settings_equalizer_title)
+    val pluginsTitle = stringResource(R.string.settings_plugins_title)
 
     Scaffold(
         modifier = modifier,
@@ -187,6 +190,29 @@ fun SettingsScreen(
                             )
                         },
                     )
+                }
+
+                if (onOpenPlugins != null) {
+                    Spacer(Modifier.height(8.dp))
+
+                    SettingsSection(title = stringResource(R.string.settings_section_plugins)) {
+                        SettingsRow(
+                            title = pluginsTitle,
+                            supporting = stringResource(R.string.settings_plugins_desc),
+                            onClick = onOpenPlugins,
+                            modifier = Modifier.semantics {
+                                contentDescription = pluginsTitle
+                            },
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                        )
+                    }
+                    pluginSettingsSlot()
                 }
 
                 Spacer(Modifier.height(8.dp))

@@ -72,6 +72,19 @@ EXTRA_COMPONENTS = [
 ]
 
 
+# Some transitive POMs omit <licenses>. These entries were verified against each
+# artifact's upstream repository LICENSE / published POM and are explicit per version
+# so a future version cannot silently inherit a stale license.
+LICENSE_OVERRIDES = {
+    ("androidx.annotation", "annotation", "1.0.0"): "Apache-2.0",
+    ("com.squareup.okhttp3", "okhttp", "4.12.0"): "Apache-2.0",
+    ("com.squareup.okio", "okio", "3.6.0"): "Apache-2.0",
+    ("com.squareup.okio", "okio-jvm", "3.6.0"): "Apache-2.0",
+    ("org.jetbrains.kotlin", "kotlin-stdlib-jdk7", "1.9.10"): "Apache-2.0",
+    ("org.jetbrains.kotlin", "kotlin-stdlib-jdk8", "1.9.10"): "Apache-2.0",
+}
+
+
 def license_of(component: dict) -> str:
     parts = []
     for entry in component.get("licenses", []) or []:
@@ -110,11 +123,14 @@ def collect(sbom_paths: list[Path]) -> tuple[list[dict], list[str]]:
                 continue
             key = (group, name, version)
             if key not in merged:
+                license_value = license_of(comp)
+                if license_value.startswith("UNKNOWN") and key in LICENSE_OVERRIDES:
+                    license_value = LICENSE_OVERRIDES[key]
                 merged[key] = {
                     "group": group,
                     "name": name,
                     "version": version,
-                    "license": license_of(comp),
+                    "license": license_value,
                 }
     components = sorted(
         merged.values(), key=lambda c: (c["group"].lower(), c["name"].lower(), c["version"])

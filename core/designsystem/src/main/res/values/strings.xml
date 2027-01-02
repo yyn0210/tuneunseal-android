@@ -312,6 +312,7 @@
     <string name="library_scan_complete_added">Local library refreshed: %1$d songs (%2$d new), %3$d skipped</string>
 
     <!-- M2 playback shell (PRODUCT-153) -->
+    <string name="nav_plugins">Plugins</string>
     <string name="nav_settings">Settings</string>
     <string name="action_open_playlists">Playlists</string>
     <string name="action_play">Play</string>
@@ -475,6 +476,9 @@
     <string name="eq_reset_cd">Reset equalizer to defaults</string>
     <string name="settings_equalizer_title">Equalizer &amp; effects</string>
     <string name="settings_equalizer_desc">10-band equalizer, presets and loudness levelling.</string>
+    <string name="settings_section_plugins">Plugins</string>
+    <string name="settings_plugins_title">Plugin management</string>
+    <string name="settings_plugins_desc">Install .tupkg packages, manage permissions, configuration and audit.</string>
     <string name="eq_band_scale_hint">-12 dB (bottom) to +12 dB (top)</string>
     <string name="eq_preset_custom_hint">Custom gains do not match a built-in preset yet.</string>
     <string name="settings_section_sound">Sound</string>

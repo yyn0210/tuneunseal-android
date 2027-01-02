@@ -127,6 +127,8 @@ class ChicoryPluginRuntime(
         method: String,
         paramsJson: String = "null",
         timeoutMillis: Long = limits.timeoutMillis,
+        pluginId: String = "",
+        interactive: Boolean = true,
     ): PluginCallResponse {
         require(timeoutMillis > 0) { "timeoutMillis must be positive" }
 
@@ -134,7 +136,7 @@ class ChicoryPluginRuntime(
         val paramsBytes = paramsJson.toByteArray(Charsets.UTF_8)
         validateRequest(methodBytes, paramsBytes)
 
-        val invocation = Invocation(methodBytes, paramsBytes, timeoutMillis)
+        val invocation = Invocation(methodBytes, paramsBytes, timeoutMillis, pluginId, interactive)
         val worker = Thread(Runnable { invocation.run() }, "tuneunseal-plugin-call").apply {
             isDaemon = true
         }
@@ -237,6 +239,8 @@ class ChicoryPluginRuntime(
         private val methodBytes: ByteArray,
         private val paramsBytes: ByteArray,
         private val timeoutMillis: Long,
+        private val pluginId: String,
+        private val interactive: Boolean,
     ) : Runnable {
         val timedOut = AtomicBoolean(false)
 
@@ -261,7 +265,15 @@ class ChicoryPluginRuntime(
 
         private fun execute(): PluginCallResponse {
             val callStart = System.nanoTime()
-            val state = InvocationHostState(limits, hostPorts)
+            val ports = hostPorts.resolver?.resolve(
+                PluginInvocation(
+                    pluginId,
+                    String(methodBytes, Charsets.UTF_8),
+                    String(paramsBytes, Charsets.UTF_8),
+                    interactive,
+                ),
+            ) ?: hostPorts
+            val state = InvocationHostState(limits, ports)
             val wasi = newWasi()
             try {
                 val imports = buildImportValues(wasi, state)
@@ -487,7 +499,7 @@ class ChicoryPluginRuntime(
         )
         val requestJson = decodeUtf8Strict(bytes, "http_request 请求", PluginFailureKind.ABI_VIOLATION)
         val envelope = try {
-            hostPorts.http.request(requestJson)
+            state.ports.http.request(requestJson)
         } catch (e: Exception) {
             throw PluginCallException(
                 PluginFailureKind.INTERNAL,
@@ -501,14 +513,6 @@ class ChicoryPluginRuntime(
     private fun handleLog(instance: Instance, args: LongArray, state: InvocationHostState) {
         state.hostCallCount++
         val level = args[0].toInt()
-        val bytes = readGuestBytes(
-            instance,
-            "log",
-            args,
-            ptrIndex = 1,
-            lenIndex = 2,
-            maxLen = limits.maxLogMessageBytes,
-        )
         val levelName = when (level) {
             0 -> "debug"
             1 -> "info"
@@ -516,18 +520,120 @@ class ChicoryPluginRuntime(
             3 -> "error"
             else -> "log"
         }
-        state.addLog("[$levelName] ${String(bytes, Charsets.UTF_8)}")
+        val prefix = "[$levelName] "
+        val ptrLong = args[1]
+        val lenLong = args[2]
+        // `log` is best-effort telemetry: invalid buffers and oversized messages
+        // never fail the plugin call; they are dropped or truncated with a marker.
+        if (ptrLong < 0 || lenLong < 0) {
+            state.addLog(prefix + LOG_LINE_TRUNCATION_MARKER)
+            return
+        }
+        val maxMessageBytes = limits.maxLogMessageBytes
+        var truncated = lenLong > maxMessageBytes.toLong()
+        val toRead = minOf(lenLong, maxMessageBytes.toLong())
+        val raw: ByteArray = try {
+            val memory = instance.memory()
+            val memBytes = memoryBytes(memory)
+            when {
+                ptrLong >= memBytes -> {
+                    state.addLog(prefix + LOG_LINE_TRUNCATION_MARKER)
+                    return
+                }
+                ptrLong + toRead > memBytes -> {
+                    truncated = true
+                    val available = (memBytes - ptrLong).coerceAtMost(maxMessageBytes.toLong()).toInt()
+                    if (available <= 0) ByteArray(0) else memory.readBytes(ptrLong.toInt(), available)
+                }
+                toRead <= 0L -> ByteArray(0)
+                else -> memory.readBytes(ptrLong.toInt(), toRead.toInt())
+            }
+        } catch (_: Throwable) {
+            state.addLog(prefix + LOG_LINE_TRUNCATION_MARKER)
+            return
+        }
+        // When the guest message was cut at a byte cap, drop an incomplete
+        // trailing UTF-8 sequence instead of decoding it as U+FFFD.
+        val decodeBytes = if (truncated) raw.copyOf(trimTrailingIncompleteUtf8(raw)) else raw
+        val text = String(decodeBytes, Charsets.UTF_8)
+        state.addLog(truncateLogLine(prefix + text, maxMessageBytes, truncated))
+    }
+
+    /** Length of the longest prefix of [bytes] that does not end in an incomplete UTF-8 sequence. */
+    private fun trimTrailingIncompleteUtf8(bytes: ByteArray): Int {
+        var i = bytes.size - 1
+        var continuations = 0
+        while (i >= 0 && continuations < 3 && (bytes[i].toInt() and 0xC0) == 0x80) {
+            i--
+            continuations++
+        }
+        if (i < 0) return bytes.size
+        val lead = bytes[i].toInt() and 0xFF
+        val expected = when {
+            lead < 0x80 -> 1
+            lead in 0xC2..0xDF -> 2
+            lead in 0xE0..0xEF -> 3
+            lead in 0xF0..0xF4 -> 4
+            else -> return bytes.size
+        }
+        val available = bytes.size - i
+        return if (available < expected) i else bytes.size
+    }
+
+    /** UTF-8-safe line truncation: the stored line never exceeds [maxBytes] UTF-8 bytes. */
+    private fun truncateLogLine(line: String, maxBytes: Int, forceMarker: Boolean): String {
+        if (!forceMarker && line.toByteArray(Charsets.UTF_8).size <= maxBytes) return line
+        val marker = LOG_LINE_TRUNCATION_MARKER
+        val markerBytes = marker.toByteArray(Charsets.UTF_8).size
+        val budget = maxBytes - markerBytes
+        if (budget < 0) {
+            // Pathologically small configured limit: keep a valid UTF-8 prefix only.
+            return truncateUtf8(line, maxBytes)
+        }
+        return truncateUtf8(line, budget) + marker
+    }
+
+    private fun truncateUtf8(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        if (text.toByteArray(Charsets.UTF_8).size <= maxBytes) return text
+        val out = StringBuilder()
+        var used = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val bytes = when {
+                cp <= 0x7f -> 1
+                cp <= 0x7ff -> 2
+                cp <= 0xffff -> 3
+                else -> 4
+            }
+            if (used + bytes > maxBytes) break
+            out.appendCodePoint(cp)
+            used += bytes
+            i += charCount
+        }
+        return out.toString()
     }
 
     private fun handleConfigGet(instance: Instance, args: LongArray, state: InvocationHostState): Long {
         state.hostCallCount++
-        val envelope = """{"ok":true,"data":{"config":{},"secret_keys":[]}}"""
+        // Ignore pointer/length per spec; still bound the guest args shape.
+        val envelope = try {
+            state.ports.config.get()
+        } catch (e: Exception) {
+            throw PluginCallException(
+                PluginFailureKind.INTERNAL,
+                "宿主 config_get 处理失败：${detail(e)}",
+                e,
+            )
+        }
         return writeGuestResult(instance, envelope.toByteArray(Charsets.UTF_8), state)
     }
 
     private fun handleSecretGet(instance: Instance, args: LongArray, state: InvocationHostState): Long {
         state.hostCallCount++
-        readGuestBytes(
+        val bytes = readGuestBytes(
             instance,
             "secret_get",
             args,
@@ -535,14 +641,22 @@ class ChicoryPluginRuntime(
             lenIndex = 1,
             maxLen = limits.maxSecretRequestJsonBytes,
         )
-        val envelope =
-            """{"ok":false,"error":{"code":"permission_denied","message":"M0 宿主桩未接入密钥存储"}}"""
+        val requestJson = decodeUtf8Strict(bytes, "secret_get 请求", PluginFailureKind.ABI_VIOLATION)
+        val envelope = try {
+            state.ports.secret.get(requestJson)
+        } catch (e: Exception) {
+            throw PluginCallException(
+                PluginFailureKind.INTERNAL,
+                "宿主 secret_get 处理失败：${detail(e)}",
+                e,
+            )
+        }
         return writeGuestResult(instance, envelope.toByteArray(Charsets.UTF_8), state)
     }
 
     private fun handleFileRequest(instance: Instance, args: LongArray, state: InvocationHostState): Long {
         state.hostCallCount++
-        readGuestBytes(
+        val bytes = readGuestBytes(
             instance,
             "file_request",
             args,
@@ -550,8 +664,16 @@ class ChicoryPluginRuntime(
             lenIndex = 1,
             maxLen = limits.maxFileRequestJsonBytes,
         )
-        val envelope =
-            """{"ok":false,"error":{"code":"permission_denied","message":"M0 宿主桩未接入文件授权"}}"""
+        val requestJson = decodeUtf8Strict(bytes, "file_request 请求", PluginFailureKind.ABI_VIOLATION)
+        val envelope = try {
+            state.ports.file.request(requestJson)
+        } catch (e: Exception) {
+            throw PluginCallException(
+                PluginFailureKind.INTERNAL,
+                "宿主 file_request 处理失败：${detail(e)}",
+                e,
+            )
+        }
         return writeGuestResult(instance, envelope.toByteArray(Charsets.UTF_8), state)
     }
 
@@ -776,17 +898,25 @@ class ChicoryPluginRuntime(
         var peakMemoryPages = 0
 
         fun addLog(line: String) {
-            if (!logTruncated &&
-                (logs.size >= limits.maxLogEntries || logBytes + line.length > limits.maxLogBytes)
+            if (logTruncated) return
+            val lineBytes = line.toByteArray(Charsets.UTF_8).size
+            val markerBytes = LOG_TRUNCATION_MARKER.toByteArray(Charsets.UTF_8).size
+            // Reserve one entry and the marker bytes so the final list (including
+            // the truncation marker) never exceeds either cap.
+            val reserveEntry = if (limits.maxLogEntries >= 1 && limits.maxLogBytes >= markerBytes) 1 else 0
+            val reserveBytes = if (reserveEntry == 1) markerBytes else 0
+            if (logs.size + 1 + reserveEntry > limits.maxLogEntries ||
+                logBytes + lineBytes + reserveBytes > limits.maxLogBytes
             ) {
                 logTruncated = true
-                logs.add("(日志过多，已截断)")
+                if (logs.size + 1 <= limits.maxLogEntries && logBytes + markerBytes <= limits.maxLogBytes) {
+                    logs.add(LOG_TRUNCATION_MARKER)
+                    logBytes += markerBytes
+                }
                 return
             }
-            if (!logTruncated) {
-                logBytes += line.length
-                logs.add(line)
-            }
+            logs.add(line)
+            logBytes += lineBytes
         }
 
         fun logsSnapshot(): List<String> = ArrayList(logs)
@@ -819,6 +949,9 @@ class ChicoryPluginRuntime(
         private const val MAX_METHOD_BYTES = 128
         private const val MAX_ERROR_CODE_CHARS = 64
         private const val MAX_ERROR_MESSAGE_CHARS = 500
+
+        internal const val LOG_TRUNCATION_MARKER = "(日志过多，已截断)"
+        internal const val LOG_LINE_TRUNCATION_MARKER = "…(已截断)"
 
         private fun memoryBytes(memory: Memory): Long =
             memory.pages().toLong() * PluginRuntimeLimits.PAGE_SIZE

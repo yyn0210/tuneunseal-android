@@ -41,8 +41,13 @@ dependencies {
     implementation(libs.chicory.log)
     implementation(libs.chicory.wasm)
     implementation(libs.kotlinx.serialization.json)
+    implementation(project(":core:model"))
+    implementation(project(":core:store"))
+    implementation(libs.okhttp)
+    implementation(libs.androidx.documentfile)
 
     testImplementation(libs.junit)
+    testImplementation(libs.mockwebserver)
 
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)

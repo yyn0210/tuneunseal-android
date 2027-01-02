@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Settings
@@ -100,6 +101,9 @@ import com.janeluo.tuneunseal.feature.player.QueueAddTracksScreen
 import com.janeluo.tuneunseal.feature.player.QueueScreen
 import com.janeluo.tuneunseal.feature.playlists.AddTracksScreen
 import com.janeluo.tuneunseal.feature.playlists.PlaylistDetailScreen
+import com.janeluo.tuneunseal.feature.plugins.PluginPermissionPromptHost
+import com.janeluo.tuneunseal.feature.plugins.PluginSettingsSlots
+import com.janeluo.tuneunseal.feature.plugins.PluginsScreen
 import com.janeluo.tuneunseal.feature.playlists.PlaylistsScreen
 import com.janeluo.tuneunseal.feature.search.SearchScreen
 import com.janeluo.tuneunseal.feature.settings.SettingsScreen
@@ -110,6 +114,7 @@ import kotlinx.coroutines.launch
 object Routes {
     const val HOME = "home"
     const val LIBRARY = "library"
+    const val PLUGINS = "plugins"
     const val SETTINGS = "settings"
     const val PLAYER = "player"
     const val LYRICS = "player/lyrics"
@@ -141,10 +146,11 @@ object Routes {
 private enum class TopDestination(val route: String, val labelRes: Int, val icon: ImageVector) {
     HOME(Routes.HOME, R.string.nav_home, Icons.Rounded.Home),
     LIBRARY(Routes.LIBRARY, R.string.nav_library, Icons.Rounded.LibraryMusic),
+    PLUGINS(Routes.PLUGINS, R.string.nav_plugins, Icons.Rounded.Extension),
     SETTINGS(Routes.SETTINGS, R.string.nav_settings, Icons.Rounded.Settings),
 }
 
-private val TOP_ROUTES = setOf(Routes.HOME, Routes.LIBRARY, Routes.SETTINGS)
+private val TOP_ROUTES = setOf(Routes.HOME, Routes.LIBRARY, Routes.PLUGINS, Routes.SETTINGS)
 
 /** Keeps the ViewModel factory stable across recompositions (no new gateway per frame). */
 @Composable
@@ -184,6 +190,11 @@ fun TuneUnsealApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationGranted = context.hasNotificationPermission()
+                viewModel.pluginPrompter.foregroundAvailable = true
+            } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                // D-ASK: background calls never show a dialog and resolve `ask` to deny+audit.
+                viewModel.pluginPrompter.foregroundAvailable = false
+                viewModel.pluginPrompter.cancelPending()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -654,6 +665,7 @@ fun TuneUnsealApp(
                             onSetSleepAfterCurrent = viewModel::setSleepAfterCurrent,
                             onClearSleepTimer = viewModel::clearSleepTimer,
                             onClearInterruption = viewModel::clearInterruption,
+                            onShowMessage = { text -> showMessage(text) },
                             notificationPermissionState = notificationPermissionState(
                                 Build.VERSION.SDK_INT,
                                 notificationGranted,
@@ -700,6 +712,7 @@ fun TuneUnsealApp(
                                 .navigationBarsPadding()
                                 .padding(16.dp),
                         )
+                        PluginPermissionPromptHost(viewModel.pluginPrompter)
                     }
                     if (wide && showMini) {
                         // On wide screens there is no bottom NavigationBar to
@@ -794,6 +807,7 @@ private fun AppNavHost(
     onOpenNotificationSettings: () -> Unit,
     onClearCache: () -> Unit,
     clearingCache: Boolean,
+    onShowMessage: (String) -> Unit,
 ) {
     val back: () -> Unit = {
         if (!navController.popBackStack()) {
@@ -869,6 +883,19 @@ private fun AppNavHost(
                 onOpenEqualizer = {
                     navController.navigate(Routes.EQUALIZER) { launchSingleTop = true }
                 },
+                onOpenPlugins = { navigateTop(Routes.PLUGINS) },
+                pluginSettingsSlot = {
+                    PluginSettingsSlots(
+                        manager = viewModel.pluginManager,
+                        onMessage = onShowMessage,
+                    )
+                },
+            )
+        }
+        composable(Routes.PLUGINS) {
+            PluginsScreen(
+                manager = viewModel.pluginManager,
+                onBack = { navigateTop(Routes.HOME) },
             )
         }
         composable(Routes.PLAYLISTS) {

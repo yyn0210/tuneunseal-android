@@ -114,6 +114,47 @@ class ChicoryPluginRuntimeTest {
     }
 
     @Test
+    fun oversizedLogLineIsTruncatedUtf8SafelyWithoutFailingCall() {
+        val short = runtime("log_once").call("search", """{"m":"hello"}""")
+        assertTrue(short.ok)
+        assertEquals(listOf("""[info] {"m":"hello"}"""), short.logs)
+
+        val limit = 32
+        val longInput = """{"m":"${"a".repeat(20)}${"中文字符".repeat(8)}"}"""
+        val result = runtime("log_once", limits = PluginRuntimeLimits(maxLogMessageBytes = limit))
+            .call("search", longInput)
+        assertTrue("err=${result.error}", result.ok)
+        val line = result.logs.single()
+        assertTrue("bytes=${line.toByteArray().size}", line.toByteArray().size <= limit)
+        assertTrue(line, line.endsWith("…(已截断)"))
+        assertFalse("replacement char in $line", line.contains('\uFFFD'))
+
+        // A pathologically small limit still never fails the call or exceeds the cap.
+        val tiny = runtime("log_once", limits = PluginRuntimeLimits(maxLogMessageBytes = 8))
+            .call("search", """{"m":"hello"}""")
+        assertTrue("err=${tiny.error}", tiny.ok)
+        assertTrue(tiny.logs.single().toByteArray().size <= 8)
+    }
+
+    @Test
+    fun logBufferBoundsEntriesAndBytesWithTruncationMarker() {
+        val entries = runtime("log_loop").call("search", """{"m":"hello"}""")
+        assertTrue("err=${entries.error}", entries.ok)
+        assertEquals(200, entries.logs.size)
+        assertEquals("(日志过多，已截断)", entries.logs.last())
+        assertTrue(entries.logs.dropLast(1).all { it == """[info] {"m":"hello"}""" })
+
+        val longText = """{"m":"${"y".repeat(1000)}"}"""
+        val bytes = runtime("log_loop").call("search", longText)
+        assertTrue("err=${bytes.error}", bytes.ok)
+        assertEquals("(日志过多，已截断)", bytes.logs.last())
+        assertTrue("entries=${bytes.logs.size}", bytes.logs.size < 200)
+        val totalBytes = bytes.logs.sumOf { it.toByteArray().size }
+        assertTrue("bytes=$totalBytes", totalBytes <= PluginRuntimeLimits.DEFAULT_MAX_LOG_BYTES)
+        assertTrue(bytes.logs.dropLast(1).all { it.startsWith("[info] ") })
+    }
+
+    @Test
     fun secretAndFileHostStubsDenyByDefault() {
         // Both stubs declare (i32, i32) -> i32 in the same import module.
         val secret = runtime("secret_get").call("search", "{}")
