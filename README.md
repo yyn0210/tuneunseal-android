@@ -4,16 +4,17 @@ Android baseline for TuneUnseal: a local-first music player and tool that does *
 content, audio source, third-party protocol or decryption/export capability. Online search is provided
 only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host permissions.
 
-This repository is at **M3 — lyrics, immersive lyrics page, DSP equalizer and spectrum**: the M0
-engineering, compliance and CI baseline; M1 local library (M1-A persistent core, M1-B SAF library data
-layer, M1-C Compose local library UI); M2 playback/queue, Media3/MediaSession system integration,
-Player, Queue and Settings pages; and M3 LRC lyrics and offsets, full-screen immersive lyrics page,
-10-band equalizer/7 presets/loudness levelling on a Media3 `AudioProcessor` chain, 32-band PCM
-spectrum, and the Equalizer page. Plugin runtime UI and plugin management (M4), online search/5-plugin
-integration/downloads (M5), auto-update v2 and release engineering (M6), and legal/final acceptance
-(M7) are not implemented yet.
+This repository is at **M4 — plugin host v2 and plugin management**: the M0 engineering, compliance
+and CI baseline; M1 local library (M1-A persistent core, M1-B SAF library data layer, M1-C Compose
+local library UI); M2 playback/queue, Media3/MediaSession system integration, Player, Queue and
+Settings pages; M3 LRC lyrics and offsets, full-screen immersive lyrics page, 10-band equalizer/7
+presets/loudness levelling on a Media3 `AudioProcessor` chain, 32-band PCM spectrum, and the Equalizer
+page; and M4 `.tupkg` validation/installation, Chicory 1.7.5 ABI v2 runtime, the five host functions
+(http/log/config/secret/file), permissions/audit/config persistence, declarative Compose plugin UI,
+and the plugin management page. Online search/5-plugin integration/downloads (M5), auto-update v2 and
+release engineering (M6), and legal/final acceptance (M7) are not implemented yet.
 
-## Status and scope (M0 + M1 + M2 + M3)
+## Status and scope (M0 + M1 + M2 + M3 + M4)
 
 - Application ID / package: `com.janeluo.tuneunseal`
 - Device range: `minSdk 28` (Android 9+), `targetSdk 36`, `compileSdk 36`; arm64-v8a physical devices
@@ -21,11 +22,13 @@ integration/downloads (M5), auto-update v2 and release engineering (M6), and leg
 - Modules: 9 `core/*` (incl. `core:designsystem` and `core:playback`) + 11 `feature/*` + `app`; M2
   implements `core:playback`, `feature:player`, `feature:settings`, `feature:home` mini-player
   integration and `app` playback wiring; M3 implements `feature:lyrics`, `feature:equalizer`, DSP and
-  spectrum in `core:playback`/`core:model` and `app` playback wiring; remaining feature modules stay
-  placeholders until their milestones
+  spectrum in `core:playback`/`core:model` and `app` playback wiring; M4 implements `core:plugin-host`
+  (package/runtime/host/permissions/audit/secrets), `feature:plugins`, `core:model` manifest/CLI model
+  and `app` plugin wiring; remaining feature modules stay placeholders until their milestones
 - Build logic: convention plugins in `build-logic/`; version catalog in `gradle/libs.versions.toml`
-- Plugin runtime: `core/plugin-host` implements ABI v2 on **Chicory 1.7.5** with full `WasiPreview1`;
-  app runtime wiring is M4
+- Plugin runtime: `core/plugin-host` implements ABI v2 on **Chicory 1.7.5** with full `WasiPreview1`,
+  the five host functions, `PluginManager`, audit log, AES-256-GCM secret vault and OkHttp/SAF hosts;
+  wired into the app in M4 (see "M4 plugin host and plugin management" below)
 - **M1-A persistent core** (`core/model`, `core/store`): desktop v0.6.1-compatible JSON schemas for
   `settings.json`, `library.json`, `playlists.json`, `favorites.json`, `history.json`, `session.json`,
   `lyric_offsets.json`, `plugin-config/<id>.json`, `plugin-permissions/<id>.json`; atomic/corrupt-safe
@@ -98,11 +101,91 @@ integration/downloads (M5), auto-update v2 and release engineering (M6), and leg
     32-bar spectrum card and Lyrics/Equalizer entries with explicit content descriptions
   - `core:designsystem`: all M3 en + zh-rCN strings (key/placeholder parity tested); no new
     permissions, no `RECORD_AUDIO` (spectrum uses PCM, not `Visualizer`), no lock-screen lyrics
-- **Permissions**: manifest declares only `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
+- **M4 plugin host v2 and plugin management**:
+  - `core:model`: `PluginManifest.kt` validates `schema=tuneunseal.plugin.v2`, `api_version=2`,
+    plugin ID, semver `version`/`min_app_version` (compared with desktop-parity host version
+    `0.6.1`), name/description/author/homepage/license/icon limits, `capabilities`
+    (`online-search`/`ui`/`cli` consistency), `permissions.network_hosts` host/wildcard rules,
+    `ui` placement/actions and `ui.config` schema subset (`string`/`number`/`boolean`/`enum`/`path`/
+    `secret`, ≤64 properties, defaults/required/limits, no secret defaults), `cli.commands`
+    validation (reserved names, duplicates) and cross-plugin CLI conflict detection; grant helpers
+    merge/normalize persisted grants with manifest defaults and compute the most restrictive
+    network mode across matching host patterns. `PluginCli.kt` holds CLI arg/stdin/stdout limits
+    and the debug CLI resolver.
+  - `core:plugin-host`: safe `.tupkg` inspection (root `plugin.json` + declared `.wasm` entry +
+    optional `icon.png`/`README.md`/`LICENSE`; ≤64 files, ≤64 MiB package/single/total, ≤512 KiB
+    manifest, no directory entries/duplicates/zip-slip, `\0asm` magic + Chicory validation);
+    staging + atomic rename install with same-ID overwrite confirmation, scan with invalid-state
+    entries that can be uninstalled, and uninstall cleanup (package, config, encrypted secrets,
+    grants, `disabled_plugins` record) with audit. `PluginManager` provides enable/disable via
+    `settings.json` `disabled_plugins`, manifest-aware grants with validation/normalization,
+    `revokeAllGrants`, config validation/save, secrets set/clear, per-call host ports that re-read
+    grants from disk, and the debug CLI runner. Runtime: Chicory 1.7.5 with full `WasiPreview1`
+    (no preopened dirs/env/args, stdin closed, stdio discarded), fresh `Instance` per call, 30 s
+    timeout with worker isolation, 64 MiB `MemoryLimits`, ABI envelope validation and `log` limits
+    (≤4096 bytes/entry, ≤200 entries, ≤32 KiB, truncation marker).
+  - Host functions: `http_request` (OkHttp 4.12.0, manual redirects up to 5 hops with per-hop
+    allowlist/grant re-check, most-restrictive grant, `NetGuard` blocking localhost/private/loopback/
+    CGNAT/link-local/ULA/multicast/etc. with all DNS answers checked and pinned, 5 s connect/15 s
+    total, 4 MiB response, ≤32 headers, ≤1 MiB body, no system cache/proxy); `config_get` (schema
+    defaults + valid saved non-secret values, secret key names only, ≤16 KiB); `secret_get`
+    (declared secret keys only, ≤8 KiB, AES-256-GCM in `plugin-config/<id>.secrets.json` with
+    AAD `<plugin_id>:<key>`, Android Keystore master key `tuneunseal.plugin.secrets.master.v1`,
+    fail-closed `secret_unavailable` when unavailable, plaintext never on disk/log/audit);
+    `file_request` (D-FILE independent virtual roots `/grants/<index>/<relative>` matching the
+    persisted grant directory order, rejects `.`/`..`/empty segments/backslashes/NUL/out-of-range
+    roots, symlink-escape checks; SAF tree URIs or app-private `filesDir/plugin-files`; read/write
+    ≤16 MiB, list ≤500 entries, 24 MiB request JSON). Audit `plugin-audit.log` is JSON Lines
+    `{ts_ms, plugin_id, event, target, decision, detail?}` with 2 MiB rotation keeping one backup,
+    corrupt-line skipping, no secret/body/content logging, and a recent-entries view.
+  - `feature:plugins` + `app`: plugin management page (route `plugins`, bottom navigation
+    `Plugins` tab and Settings → Plugins entry) with list fields (name/ID/version/author/
+    description/capabilities/network hosts/file permissions/status), invalid-state reasons,
+    enable switch, two-step uninstall confirmation, permission editor (per-host/per-file mode chips,
+    SAF directory grants, apply, revoke-all confirmation), `ui.config` form (string/number/boolean/
+    enum/path via SAF tree picker/secret write-only with set/clear and never echoed), declarative
+    actions (`{"action":"<id>","config":{...}}`, optional confirm, result/logs dialog), recent
+    audit list, and install wizard (SAF `.tupkg` picker, per-item permission modes + directory
+    grants, overwrite warning/confirm). Declarative UI slots map `sidebar`/`toolbar`/`tools.page`
+    to the Plugins page entries section and `settings.section` to a Settings slot; no HTML/JS/
+    WebView is used and plugins without `ui` render no empty entry. Foreground `ask` prompts use a
+    Compose dialog (allow once / always allow for network hosts / deny, 60 s timeout, cancelled on
+    background); background or non-interactive calls resolve `ask` to `permission_required` plus a
+    deny audit entry. Plugin action calls run on `Dispatchers.IO`, so a pending foreground prompt
+    never blocks the UI thread. en (default) + zh-rCN strings (93 keys each in `feature:plugins`), light/dark
+    Material3 theme, ≥48dp controls, headings/content descriptions, FlowRow wrapping for 2.0x font
+    scale and centered max-width content for wide screens.
+  - Debug-only host call entry (D-CLI): `PluginCliDebugReceiver` in `app/src/debug` exports
+    `com.janeluo.tuneunseal.DEBUG_PLUGIN_CLI` (`am broadcast --es command <name> [--es stdin ...]`,
+    args via string-array extra `args`), logs JSON result under tag `PluginCliDebug` and returns it
+    as broadcast result; release builds do not include the receiver or any terminal CLI. Android
+    has no desktop-style plugin terminal CLI.
+  - Dependencies: added `okhttp 4.12.0` (runtime), `mockwebserver 4.12.0` (unit tests only) and
+    `androidx.documentfile 1.0.0` to the version catalog, SBOM and notices.
+- **Permissions**: the app manifest declares `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
   `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `WAKE_LOCK` (`WAKE_LOCK` is used by ExoPlayer
-  `setWakeMode(C.WAKE_MODE_LOCAL)` for local playback); no network, storage, location or record
-  permissions; local audio is accessed only through M1 SAF grants or app-accessible paths (M3 adds no
-  permissions and the manifest is unchanged from M2)
+  `setWakeMode(C.WAKE_MODE_LOCAL)` for local playback) and (M4) `INTERNET` for the plugin
+  `http_request` host function only — the only permission M4 adds. The merged APK additionally
+  carries `ACCESS_NETWORK_STATE` contributed by `androidx.media3:media3-common` (transitive since
+  M2), plus androidx's `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` signature permission; no
+  storage/media/location/record/phone permissions; `allowBackup="false"` is kept. Local audio is accessed only through M1 SAF grants or
+  app-accessible paths; plugin file access uses SAF tree grants or app-private `plugin-files`.
+- **Secrets, backup and migration**: plugin secrets are encrypted with AES-256-GCM under an
+  Android Keystore master key that never leaves the Keystore; ciphertext lives in app-private
+  `plugin-config/<id>.secrets.json`. Because `allowBackup="false"` and the Keystore key is not
+  backed up or migrated, secrets do not survive system backup restore, device migration, app data
+  clear, reinstall or factory reset (they show as not set and must be re-entered). If the Keystore
+  is unavailable, reads/writes fail closed with `secret_unavailable`; plaintext is never written
+  to disk, logs, audit or config JSON, and the UI only shows set/not-set with save/clear actions.
+- **M4 default decisions and limits**: D3 Chicory 1.7.5 (no wasmtime switch); D-FILE independent
+  `/grants/<index>/<relative>` virtual roots per granted directory; D-ASK foreground dialog /
+  background deny+audit; D-CLI debug-only entry; secrets via Android Keystore, not backed up or
+  migrated. Known schema tension kept for desktop compatibility: persisted non-`allow` file grants
+  drop directories (desktop `normalize_file_grant` semantics), so an `ask` grant without granted
+  directories returns `path_not_allowed` with a management hint; granting directories requires
+  `allow` (or direct host-grant wiring in tests). `min_app_version` is compared against desktop
+  baseline `0.6.1` rather than the Android `versionName` (`0.1.0-dev`). Details in
+  [`docs/m4-design-spec.md`](docs/m4-design-spec.md).
 - **Decisions and measured differences**: D5 — Android preserves pitch when changing speed (desktop
   shifts pitch); invalid `playback_speed` falls back to `1.0`. D4 (resolved, option A) — on the API
   34 x86_64 emulator MP3/FLAC/WAV/OGG Vorbis/AAC M4A/AAC MP4/ALAC M4A play; AIFF is
@@ -110,16 +193,22 @@ integration/downloads (M5), auto-update v2 and release engineering (M6), and leg
   extension added. Full matrix and other Android differences:
   [`docs/parity-differences.md`](docs/parity-differences.md); M2 design/behavior spec:
   [`docs/m2-design-spec.md`](docs/m2-design-spec.md); M3 design/behavior spec:
-  [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
-- **Tests and checks**: 418 JVM unit tests across all modules (core:model 55, core:store 68,
-  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 12, app 75); debug APK,
-  Android Lint (0 errors; all modules 42 warnings: :app 10, core:designsystem 31, feature:settings 1),
-  CycloneDX SBOM/notices (140 components, all Apache-2.0), sensitive scan (229 files, 215 text, 1
-  allowlisted binary, 13 synthetic wasm fixtures, 0 denylist rules) and scanner regression tests
-  (17 tests) pass locally. Emulator verification for M3 (Player spectrum, immersive lyrics + offset
-  persistence + track-switch refresh, Equalizer presets/sliders/dialog/loudness/reset, Settings entry,
-  en/zh, compact/wide) uses the isolated dedicated test AVD `tuneunseal_verify_api34`; screenshots and
-  UI hierarchy dumps are attached to the PRODUCT-175 validation record, not committed here
+  [`docs/m3-design-spec.md`](docs/m3-design-spec.md); M4 design/behavior spec:
+  [`docs/m4-design-spec.md`](docs/m4-design-spec.md)
+- **Tests and checks**: 495 JVM unit tests across all modules (core:model 73, core:store 68,
+  core:library 86, core:designsystem 21, core:playback 101, core:plugin-host 71, app 75) — M1–M3's
+  418 tests are unchanged and M4 adds 77; debug APK, Android Lint (0 errors; all modules 44
+  warnings: :app 12 incl. debug-only exported receiver and documentfile update notice,
+  core:designsystem 31, feature:settings 1), CycloneDX SBOM/notices (146 components, all
+  Apache-2.0), sensitive scan (261 files, 245 text, 1 allowlisted binary, 15 synthetic wasm
+  fixtures, 0 denylist rules) and scanner regression tests (17 tests) pass locally. Emulator
+  verification for M4 uses the isolated dedicated test AVD `tuneunseal_verify_api34` (API 34
+  x86_64, never the daily emulator) with a local synthetic example `.tupkg`; screenshots, UI
+  hierarchy dumps and state/log excerpts are attached to the PRODUCT-185 validation record, not
+  committed here (no `.tupkg` is ever committed or attached). Emulator verification for M3 (Player
+  spectrum, immersive lyrics + offset persistence + track-switch refresh, Equalizer
+  presets/sliders/dialog/loudness/reset, Settings entry, en/zh, compact/wide) used the same
+  isolated AVD.
 - **Release builds** are **unsigned** (no keystore exists in the repo or CI); `AUTO_INSTALL_ENABLED=false`
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and
   its regression tests
@@ -140,39 +229,55 @@ integration/downloads (M5), auto-update v2 and release engineering (M6), and leg
    unsupported per D4 option A; with bin-granular band mapping, 29 of 32 spectrum bands have an FFT
    bin at 44.1 kHz (bands 0, 2 and 4 have none) and at 48 kHz (bands 0, 1 and 3 have none); those
    bands stay 0 (unverified against desktop `spectrum.rs`).
-4. **Known parity differences** are recorded honestly in
+4. **M4 limitations**: Android has no desktop-style plugin terminal CLI; only debug builds include
+   the exported ADB/instrumentation receiver (`PluginCliDebugReceiver`) and release builds have no
+   hidden CLI. Plugin `ask` grants are prompted only while a foreground Activity is visible; in the
+   background (or via the non-interactive debug entry) they resolve to deny + audit. Persisted
+   non-`allow` file grants carry no directories (desktop schema semantics), so `ask` file requests
+   need a directory grant and an `allow` mode to persist one; management UI explains this. Secret
+   values are bound to the Android Keystore and do not survive backup restore, device migration,
+   data clear, reinstall or factory reset. Plugin logs are per-call only (not persisted). The
+   offline JVM tests use MockWebServer and synthetic wasm fixtures; real 5-plugin loading/search
+   against private `.tupkg` packages is an independent local verification (not in the public repo
+   or CI). Emulator screenshots/UI dumps are cross-checked by the agent (it cannot view rendered
+   images directly).
+5. **Known parity differences** are recorded honestly in
    [`docs/parity-differences.md`](docs/parity-differences.md) (D5 pitch behavior, D4 AIFF on the
    measured emulator, no tray/global hotkeys, Android background/SAF constraints, exported
    MediaSessionService restricted by `PlaybackControllerAccess`, process-lifetime noisy receiver,
    asynchronous persistence semantics).
-5. `local.properties`, `.tupkg`, keystores and grading/test reports are git-ignored and never committed;
+6. `local.properties`, `.tupkg`, keystores and grading/test reports are git-ignored and never committed;
    no binary audio fixtures are committed.
 
 ## Repository layout
 
 ```
-app/                         Application shell (single Activity, Compose nav, M2 playback wiring)
+app/                         Application shell (single Activity, Compose nav, M2 playback wiring,
+                             M4 plugin host wiring + debug-only PluginCliDebugReceiver)
 core/
-  model/                     Domain models, settings/session/playlist rules, plugin schemas (M1-A)
+  model/                     Domain models, settings/session/playlist rules, plugin manifest/CLI schema (M1-A/M4)
   store/                     JSON persistence kernel (JsonStore, Store, field-level codecs) (M1-A)
   library/                   SAF scan/import, metadata, tag writeback, covers, M3U (M1-B)
   designsystem/              Design tokens, shared components, playback UI, en/zh strings (M1-C/M2)
   playback/                  Pure playback engine, queue, sleep timer, focus policy (M2), DSP/FFT/spectrum (M3)
-  plugin-host/               Chicory 1.7.5 WASM plugin runtime + ABI v2 host (spike validated)
+  plugin-host/               Chicory 1.7.5 WASM plugin runtime + ABI v2 host, package install, host
+                             functions (http/file/config/secret/log), permissions, audit, secrets (M4)
   online/                    Online search orchestration (M5+)
   update/                    Signed update checker/installer (M6+)
   legal/                     Legal documents and first-run gate (M7)
 feature/
   home, library, playlists, search          M1-C Compose pages (+ M2 mini-player host)
-  player, settings                          M2 Player/Queue and Settings pages
+  player, settings                          M2 Player/Queue and Settings pages (+ M4 plugin settings slot)
   lyrics, equalizer                           M3 Immersive lyrics and Equalizer pages
-  online, plugins, update                     placeholders (later milestones)
+  plugins                                     M4 Plugin management page, config form, permission prompt
+  online, update                              placeholders (later milestones)
 build-logic/                 Convention plugins (application/library/library+compose)
 gradle/libs.versions.toml    Version catalog
 tools/                       third-party notices generator + fail-closed sensitive scan + scan tests
 docs/adr/                    Architecture decision records
 docs/m2-design-spec.md       M2 design and behavior specification
 docs/m3-design-spec.md       M3 lyrics/DSP/spectrum design and behavior specification
+docs/m4-design-spec.md       M4 plugin host v2 and plugin management design and behavior specification
 docs/spikes/                 Recorded generic spike conclusions
 docs/parity-differences.md   Desktop v0.6.1 vs Android differences and test parity
 ```
@@ -184,8 +289,8 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 418 total)
-./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 42 warnings = :app 10, core:designsystem 31, feature:settings 1)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 495 total)
+./gradlew lintDebug                   # Android Lint (all modules; 0 errors; 44 warnings = :app 12, core:designsystem 31, feature:settings 1)
 ./gradlew :app:assembleRelease        # unsigned release APK (R8 minified + resource shrinking)
 ./gradlew sbom                        # CycloneDX SBOMs for :app and :core:plugin-host
 ./gradlew clean assembleDebug testDebugUnitTest lintDebug sbom
@@ -245,7 +350,8 @@ no serialization compiler plugin).
 - **Plugin schemas (M1-A scope).** `plugin-config/<id>.json` (JSON object, ≤512 KiB pretty UTF-8) and
   `plugin-permissions/<id>.json` (`PluginGrants`/`FileGrant`, modes `allow`/`ask`/`deny`) are defined
   and validated for plugin IDs, file-grant shape and directory syntax. Manifest-aware merging, host
-  allow-lists, directory existence/canonicalization, secrets vault and audit log belong to M4.
+  allow-lists, directory existence/canonicalization, secrets vault and audit log were added in M4
+  (`PluginManager`, `PluginSecretVault`, `AndroidKeystoreSecretCipher`, `PluginAuditLog`).
 - **Out of scope in M1-A:** SAF access, scanning, metadata/tag write-back, cover cache, M3U, Compose
   screens and plugin runtime wiring. Desktop-vs-Android differences and the desktop test parity table
   are in [`docs/parity-differences.md`](docs/parity-differences.md).
@@ -286,13 +392,19 @@ no serialization compiler plugin).
   UI hierarchy dumps, `dumpsys` outputs, AVD properties, crash log) are attached to the internal
   validation record and are not committed to this repository.
 
-## Plugin runtime and local `.tupkg` spike
+## Plugin runtime (M4) and local `.tupkg` spike
 
 `core/plugin-host` implements the desktop ABI v2 contract (`docs/plugin-spec.md` in the desktop repo):
 `memory`, `alloc`, `free`, `tuneunseal_call`; envelope `[u32 LE len][UTF-8 JSON]`; the five host functions
 `http_request`, `log`, `config_get`, `secret_get`, `file_request`. Each call builds a fresh
-`WasiPreview1` (no dirs/env/args, discarded stdio) and a fresh `Instance` with a 64 MiB linear-memory
-cap; a watchdog interrupts the worker thread on timeout (default 30 s, configurable per call).
+`WasiPreview1` (no dirs/env/args, stdin closed, discarded stdio) and a fresh `Instance` with a 64 MiB
+linear-memory cap; a watchdog interrupts the worker thread on timeout (default 30 s, configurable per
+call). M4 adds `PluginManager` (`.tupkg` install/uninstall/enable/grants/config/secrets/audit/call),
+OkHttp `http_request` with manual redirects and per-hop NetGuard checks, D-FILE `/grants/<index>/...`
+virtual roots over SAF/app-private document IO, AES-256-GCM secrets keyed by Android Keystore,
+`plugin-audit.log` JSON Lines with rotation, and the Compose plugin management UI (see
+[`docs/m4-design-spec.md`](docs/m4-design-spec.md) and "M4 plugin host v2 and plugin management" above).
+`INTERNET` is the only permission M4 adds and is used solely by `http_request`.
 
 Real `.tupkg` packages are **never committed**. The local spike is reproducible only on a machine that
 keeps the plugin distribution directory outside this repository:
@@ -318,7 +430,10 @@ instrumentation.
   an explicit **Android 移植说明 / TODO(Android)** block. These are M0 baselines, not final legal text;
   M7 must review and re-version them.
 - `THIRD_PARTY_NOTICES.md` generated by `tools/generate_third_party_notices.py` from CycloneDX SBOMs
-  (currently 140 components, all Apache-2.0; `--check` fails on drift or missing licenses).
+  (currently 146 components, all Apache-2.0; `--check` fails on drift or missing licenses). The
+  M4 additions are OkHttp 4.12.0, Okio 3.6.0, `androidx.documentfile` 1.0.0 and Kotlin stdlib 1.9.10
+  transitives; the generator has explicit `LICENSE_OVERRIDES` for POMs whose `<licenses>` metadata is
+  missing and all resolved licenses are checked to be Apache-2.0.
 - `tools/sensitive_scan.py` fails closed on `.tupkg`/plugin ZIP/`plugin.wasm` artifacts, keystores/private
   keys, `.env`, `local.properties`, WASM outside the synthetic fixture allowlist, high-signal tokens,
   private repository/path markers and local absolute paths. It scans every text file including Markdown
@@ -331,6 +446,7 @@ instrumentation.
 - [`docs/adr/0001-tech-stack-and-plugin-runtime.md`](docs/adr/0001-tech-stack-and-plugin-runtime.md)
 - [`docs/m2-design-spec.md`](docs/m2-design-spec.md)
 - [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
+- [`docs/m4-design-spec.md`](docs/m4-design-spec.md)
 - [`docs/parity-differences.md`](docs/parity-differences.md)
 - [`docs/spikes/0001-chicory-art.md`](docs/spikes/0001-chicory-art.md)
 - Desktop alignment plan and full internal spike/validation evidence: Multica internal records and
