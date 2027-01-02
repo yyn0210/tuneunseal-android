@@ -132,6 +132,7 @@ internal class PlaybackStorage(
     private val io: SerialIoExecutor,
     private val postToMain: (() -> Unit) -> Unit,
     private val onHistoryChanged: () -> Unit = {},
+    private val onSettingsChanged: (Settings) -> Unit = {},
     private val onError: (operation: String, error: Throwable) -> Unit = { _, _ -> },
 ) {
     /** Guarded by the serial IO executor (only touched from IO tasks). */
@@ -149,6 +150,7 @@ internal class PlaybackStorage(
                 Settings()
             }
             cachedSettings = settings
+            onSettingsChanged(settings)
             val rawSession = try {
                 backend.loadSession()
             } catch (t: Throwable) {
@@ -194,11 +196,67 @@ internal class PlaybackStorage(
                 current
             }
             cachedSettings = next
+            onSettingsChanged(next)
             try {
                 backend.saveSettings(next)
             } catch (t: Throwable) {
                 onError("saveSettings", t)
             }
+        }
+    }
+
+    /** Enqueues a settings update and reports the persisted (sanitized) value. */
+    fun updateSettings(transform: (Settings) -> Settings, onSaved: (Settings) -> Unit) {
+        io.submit {
+            val current = cachedSettings ?: try {
+                backend.loadSettings()
+            } catch (t: Throwable) {
+                onError("loadSettings", t)
+                Settings()
+            }
+            val next = try {
+                transform(current)
+            } catch (t: Throwable) {
+                onError("transformSettings", t)
+                current
+            }
+            cachedSettings = next
+            onSettingsChanged(next)
+            try {
+                backend.saveSettings(next)
+            } catch (t: Throwable) {
+                onError("saveSettings", t)
+            }
+            postToMain { onSaved(next) }
+        }
+    }
+
+    /**
+     * Enqueues a settings update that first reloads `settings.json`, so values
+     * written by other components (e.g. plugin enable/disable state) are kept.
+     */
+    fun updateSettingsFresh(transform: (Settings) -> Settings, onSaved: (Settings) -> Unit) {
+        io.submit {
+            val current = try {
+                backend.loadSettings()
+            } catch (t: Throwable) {
+                onError("loadSettings", t)
+                cachedSettings ?: Settings()
+            }
+            val next = try {
+                transform(current)
+            } catch (t: Throwable) {
+                onError("transformSettings", t)
+                current
+            }
+            cachedSettings = next
+            onSettingsChanged(next)
+            try {
+                backend.saveSettings(next)
+            } catch (t: Throwable) {
+                onError("saveSettings", t)
+            }
+            postToMain { onSaved(next) }
         }
     }
 

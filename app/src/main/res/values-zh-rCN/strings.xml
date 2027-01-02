@@ -4,4 +4,12 @@
     <string name="notification_channel_name">播放</string>
     <string name="notification_action_stop">停止</string>
     <string name="notification_unknown_title">未知曲目</string>
+    <string name="download_notification_channel_name">下载</string>
+    <string name="download_notification_title">正在下载</string>
+    <string name="download_notification_progress">正在下载 %1$d/%2$d</string>
+    <string name="download_notification_single">正在下载 %1$d 首歌曲…</string>
+    <string name="download_notification_done_title">下载完成</string>
+    <string name="download_notification_batch_done">成功 %1$d 首，失败 %2$d 首</string>
+    <string name="download_notification_batch_done_cover">成功 %1$d 首，失败 %2$d 首，封面未嵌入 %3$d 首</string>
+    <string name="download_notification_single_failed">下载失败：%1$s</string>
 </resources>

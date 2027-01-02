@@ -71,6 +71,7 @@ fun SettingsScreen(
     onOpenEqualizer: () -> Unit = {},
     onOpenPlugins: (() -> Unit)? = null,
     pluginSettingsSlot: @Composable () -> Unit = {},
+    onlineSettingsSlot: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showModeSheet by remember { mutableStateOf(false) }
@@ -214,6 +215,8 @@ fun SettingsScreen(
                     }
                     pluginSettingsSlot()
                 }
+
+                onlineSettingsSlot()
 
                 Spacer(Modifier.height(8.dp))
 

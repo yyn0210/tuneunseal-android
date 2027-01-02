@@ -3,14 +3,17 @@
 
     <!--
       Minimal permission set: notification display (Android 13+), media
-      playback foreground service (Android 14+), wake lock while playing, and
-      INTERNET for the M4 plugin `http_request` host function only. No storage,
-      media, location or phone permissions are requested; plugin file access
-      goes through SAF tree grants or the app-private plugin-files directory.
+      playback and data-sync (M5 downloads) foreground services, wake lock
+      while playing, and INTERNET for plugin online search/audio downloads and
+      the M4 plugin `http_request` host function. No storage, media, location
+      or phone permissions are requested; online downloads use MediaStore
+      Downloads/TuneUnseal (API 29+), the app-private downloads directory
+      (API 28 fallback) or a user-picked SAF tree grant.
     -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -40,6 +43,11 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".online.OnlineDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

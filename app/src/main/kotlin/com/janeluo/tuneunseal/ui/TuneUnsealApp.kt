@@ -2,6 +2,7 @@ package com.janeluo.tuneunseal.ui
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -96,6 +98,11 @@ import com.janeluo.tuneunseal.feature.library.LibraryScreen
 import com.janeluo.tuneunseal.feature.library.RecentScreen
 import com.janeluo.tuneunseal.feature.library.TagEditScreen
 import com.janeluo.tuneunseal.feature.lyrics.ImmersiveLyricsScreen
+import com.janeluo.tuneunseal.feature.online.OnlineScreen
+import com.janeluo.tuneunseal.feature.online.OnlineSettingsSection
+import com.janeluo.tuneunseal.feature.online.OnlineUiState
+import com.janeluo.tuneunseal.online.OnlineTrack
+import com.janeluo.tuneunseal.model.isSafTreeUri
 import com.janeluo.tuneunseal.feature.player.PlayerScreen
 import com.janeluo.tuneunseal.feature.player.QueueAddTracksScreen
 import com.janeluo.tuneunseal.feature.player.QueueScreen
@@ -114,6 +121,7 @@ import kotlinx.coroutines.launch
 object Routes {
     const val HOME = "home"
     const val LIBRARY = "library"
+    const val ONLINE = "online"
     const val PLUGINS = "plugins"
     const val SETTINGS = "settings"
     const val PLAYER = "player"
@@ -139,18 +147,18 @@ object Routes {
 }
 
 /**
- * M2 top-level destinations: Home / Library / Settings. The five-slot target
- * IA reserves Online Search (slot 3) and Plugins (slot 4) for M4/M5; they are
- * intentionally not rendered until those milestones exist.
+ * Five top-level destinations: Home / Library / Online (M5) / Plugins (M4) /
+ * Settings, matching the target IA slots.
  */
-private enum class TopDestination(val route: String, val labelRes: Int, val icon: ImageVector) {
+internal enum class TopDestination(val route: String, val labelRes: Int, val icon: ImageVector) {
     HOME(Routes.HOME, R.string.nav_home, Icons.Rounded.Home),
     LIBRARY(Routes.LIBRARY, R.string.nav_library, Icons.Rounded.LibraryMusic),
+    ONLINE(Routes.ONLINE, R.string.nav_online, Icons.Rounded.CloudDownload),
     PLUGINS(Routes.PLUGINS, R.string.nav_plugins, Icons.Rounded.Extension),
     SETTINGS(Routes.SETTINGS, R.string.nav_settings, Icons.Rounded.Settings),
 }
 
-private val TOP_ROUTES = setOf(Routes.HOME, Routes.LIBRARY, Routes.PLUGINS, Routes.SETTINGS)
+internal val TOP_ROUTES = setOf(Routes.HOME, Routes.LIBRARY, Routes.ONLINE, Routes.PLUGINS, Routes.SETTINGS)
 
 /** Keeps the ViewModel factory stable across recompositions (no new gateway per frame). */
 @Composable
@@ -166,6 +174,7 @@ fun TuneUnsealApp(
     val context = LocalContext.current
     val resources = LocalResources.current
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val onlineState by viewModel.online.collectAsStateWithLifecycle()
     val importResult by viewModel.importResult.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -191,6 +200,7 @@ fun TuneUnsealApp(
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationGranted = context.hasNotificationPermission()
                 viewModel.pluginPrompter.foregroundAvailable = true
+                viewModel.refreshOnlineSources()
             } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 // D-ASK: background calls never show a dialog and resolve `ask` to deny+audit.
                 viewModel.pluginPrompter.foregroundAvailable = false
@@ -271,6 +281,12 @@ fun TuneUnsealApp(
     var batchCreateSaving by remember { mutableStateOf(false) }
     var batchCreateError by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(currentRoute) {
+        if (currentRoute == Routes.ONLINE || currentRoute == Routes.SETTINGS) {
+            viewModel.refreshOnlineSources()
+        }
+    }
+
     fun navigateTop(route: String) {
         navigateTopLevel(
             targetRoute = route,
@@ -341,6 +357,25 @@ fun TuneUnsealApp(
         val target = result.data?.data
         if (playlistId != null && target != null) {
             viewModel.exportPlaylist(playlistId, target.toString())
+        }
+    }
+
+    val downloadDirLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            val granted = runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+                true
+            }.getOrDefault(false)
+            val value = uri.toString()
+            if (!granted || !isSafTreeUri(value)) {
+                showMessage(resources.getString(com.janeluo.tuneunseal.core.designsystem.R.string.settings_download_dir_invalid))
+            } else {
+                viewModel.setOnlineDownloadDir(value)
+                showMessage(resources.getString(com.janeluo.tuneunseal.core.designsystem.R.string.settings_download_dir_updated))
+            }
         }
     }
 
@@ -622,6 +657,7 @@ fun TuneUnsealApp(
                             navController = navController,
                             viewModel = viewModel,
                             state = state,
+                            onlineState = onlineState,
                             playlists = playlists,
                             currentRoute = currentRoute,
                             onPlayTrack = { source, track -> playTracks(source, track) },
@@ -651,6 +687,11 @@ fun TuneUnsealApp(
                             onOpenSearch = {
                                 if (currentRoute != Routes.SEARCH) navController.navigate(Routes.SEARCH)
                             },
+                            onOnlinePlay = { track ->
+                                ensureNotificationPermissionForPlay()
+                                viewModel.playOnline(track)
+                            },
+                            onChooseDownloadDir = { downloadDirLauncher.launch(null) },
                             onSelectionActiveChange = { selectionActive = it },
                             navigateTop = { navigateTop(it) },
                             onTogglePlayPause = { togglePlayPause() },
@@ -776,6 +817,7 @@ private fun AppNavHost(
     navController: NavHostController,
     viewModel: AppViewModel,
     state: AppUiState,
+    onlineState: OnlineUiState,
     playlists: List<com.janeluo.tuneunseal.designsystem.model.PlaylistUiModel>,
     currentRoute: String,
     onPlayTrack: (List<TrackUiModel>, TrackUiModel) -> Unit,
@@ -789,6 +831,8 @@ private fun AppNavHost(
     onImportM3u: () -> Unit,
     onExportPlaylist: (String) -> Unit,
     onOpenSearch: () -> Unit,
+    onOnlinePlay: (OnlineTrack) -> Unit,
+    onChooseDownloadDir: () -> Unit,
     onSelectionActiveChange: (Boolean) -> Unit,
     navigateTop: (String) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -890,12 +934,54 @@ private fun AppNavHost(
                         onMessage = onShowMessage,
                     )
                 },
+                onlineSettingsSlot = {
+                    val restoredMessage = stringResource(R.string.settings_download_dir_restored)
+                    OnlineSettingsSection(
+                        sources = onlineState.sources,
+                        availability = onlineState.availability,
+                        limit = onlineState.limit,
+                        downloadDirDisplay = onlineState.downloadDirDisplay,
+                        downloadDirIsCustom = onlineState.downloadDirIsCustom,
+                        onToggleSource = viewModel::toggleOnlineSource,
+                        onSelectAllSources = viewModel::selectAllOnlineSources,
+                        onLimitChange = viewModel::setOnlineLimit,
+                        onChooseDir = onChooseDownloadDir,
+                        onRestoreDefault = {
+                            viewModel.restoreDefaultOnlineDownloadDir()
+                            onShowMessage(restoredMessage)
+                        },
+                    )
+                },
             )
         }
         composable(Routes.PLUGINS) {
             PluginsScreen(
                 manager = viewModel.pluginManager,
                 onBack = { navigateTop(Routes.HOME) },
+                onPluginsChanged = viewModel::refreshOnlineSources,
+            )
+        }
+        composable(Routes.ONLINE) {
+            OnlineScreen(
+                state = onlineState,
+                onQueryChange = viewModel::setOnlineQuery,
+                onSearch = viewModel::searchOnline,
+                onToggleSource = viewModel::toggleOnlineSource,
+                onSelectAllSources = viewModel::selectAllOnlineSources,
+                onLimitChange = viewModel::setOnlineLimit,
+                onFilterChange = viewModel::setOnlineFilter,
+                onToggleShowHidden = viewModel::setOnlineShowHidden,
+                onToggleSelect = viewModel::toggleOnlineSelection,
+                onToggleSelectAll = viewModel::toggleOnlineSelectAll,
+                onPlay = onOnlinePlay,
+                onDownload = viewModel::downloadOnline,
+                onBatchDownload = {
+                    val selected = onlineState.tracks.filter {
+                        it.playable && it.key() in onlineState.selectedKeys
+                    }
+                    viewModel.downloadOnlineBatch(selected)
+                },
+                onOpenPlugins = { navigateTop(Routes.PLUGINS) },
             )
         }
         composable(Routes.PLAYLISTS) {
