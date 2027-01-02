@@ -4,12 +4,14 @@ Android baseline for TuneUnseal: a local-first music player and tool that does *
 content, audio source, third-party protocol or decryption/export capability. Online search is provided
 only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host permissions.
 
-**v0.1.0 has been released** (2027-01-02): [TuneUnseal Android v0.1.0](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0)
-covers M0–M4 plus the release workflow and does **not** include M5. The public `main` branch continues
-M5 development (online search, 5-plugin integration, playback cache and downloads); M5 is not part of
-v0.1.0.
+**v0.1.1 has been released** (2027-01-02, signed): [TuneUnseal Android v0.1.1](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.1)
+covers M0–M4 (same scope as v0.1.0) and does **not** include M5. v0.1.1 is the first installable
+release-signed package; the historical [v0.1.0 release](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0)
+remains unsigned and not installable (not re-signed). The public `main` branch continues M5
+development (online search, 5-plugin integration, playback cache and downloads); M5 is not part of
+v0.1.0 or v0.1.1.
 
-The v0.1.0 baseline is **M4 — plugin host v2 and plugin management**: the M0 engineering, compliance
+The v0.1.0/v0.1.1 baseline is **M4 — plugin host v2 and plugin management**: the M0 engineering, compliance
 and CI baseline; M1 local library (M1-A persistent core, M1-B SAF library data layer, M1-C Compose
 local library UI); M2 playback/queue, Media3/MediaSession system integration, Player, Queue and
 Settings pages; M3 LRC lyrics and offsets, full-screen immersive lyrics page, 10-band equalizer/7
@@ -19,8 +21,9 @@ page; and M4 `.tupkg` validation/installation, Chicory 1.7.5 ABI v2 runtime, the
 and the plugin management page. Online search/5-plugin integration/downloads (M5), auto-update v2
 (M6) and legal/final acceptance (M7) are not implemented yet. Release engineering provides the
 tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: ['v*']` with a
-`workflow_dispatch` manual re-run) used for v0.1.0; see
-[`docs/release-process.md`](docs/release-process.md) and the public release record
+`workflow_dispatch` manual re-run) used for v0.1.1 (and v0.1.0); see
+[`docs/release-process.md`](docs/release-process.md), the public v0.1.1 release record
+[`docs/releases/v0.1.1.md`](docs/releases/v0.1.1.md) and the historical
 [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
 ## Status and scope (M0 + M1 + M2 + M3 + M4)
@@ -241,14 +244,17 @@ tag-push GitHub Release workflow (`.github/workflows/release.yml`, `push: tags: 
   committed or attached). Emulator verification for M3 (Player spectrum, immersive lyrics + offset
   persistence + track-switch refresh, Equalizer presets/sliders/dialog/loudness/reset, Settings
   entry, en/zh, compact/wide) used the same isolated AVD.
-- **Release builds** are **unsigned by default** (no keystore exists in the repo or CI); optional
-  release signing can be enabled only through GitHub Actions Secrets, and `AUTO_INSTALL_ENABLED=false`
+- **Release builds** are **unsigned by default** locally (no keystore is committed to the repo or CI);
+  release signing is enabled only through the four GitHub Actions release-signing Secrets, which are
+  configured in this repository and were used for the signed v0.1.1 release, and
+  `AUTO_INSTALL_ENABLED=false`
 - Release workflow: `.github/workflows/release.yml` is triggered by pushing a `v*` tag (and keeps
   `workflow_dispatch` as a manual re-run entry); pushing `vX.Y.Z` builds and publishes the GitHub
   Release automatically, while an existing Release for the same tag fails closed. It verifies the tag
   format, that the tag commit is on `origin/main`, runs the quality gates, builds release and debug
   APKs with the tag version, publishes the GitHub Release and always attaches a debug-signed preview
-  APK. See [`docs/release-process.md`](docs/release-process.md) and
+  APK. See [`docs/release-process.md`](docs/release-process.md),
+  [`docs/release-notes-v0.1.1.md`](docs/release-notes-v0.1.1.md) and
   [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md)
 - CI: `.github/workflows/ci.yml` runs build, unit tests, lint, SBOM/notices check, sensitive scan and
   its regression tests (read-only permissions; unchanged by the release workflow)
@@ -321,16 +327,68 @@ docs/adr/                    Architecture decision records
 docs/m2-design-spec.md       M2 design and behavior specification
 docs/m3-design-spec.md       M3 lyrics/DSP/spectrum design and behavior specification
 docs/m4-design-spec.md       M4 plugin host v2 and plugin management design and behavior specification
-docs/release-process.md      Tag-push GitHub Release runbook, signing secrets, v0.1.0 release record and post-release checks
+docs/release-process.md      Tag-push GitHub Release runbook, signing secrets, v0.1.0/v0.1.1 release records and post-release checks
 docs/release-notes-v0.1.0.md Release notes used by the tag-push release workflow for v0.1.0
+docs/release-notes-v0.1.1.md Release notes used by the tag-push release workflow for v0.1.1
 docs/releases/v0.1.0.md      Public v0.1.0 release record (tag, commit, workflow run, assets, scope, checksums)
+docs/releases/v0.1.1.md      Public v0.1.1 release record (signed release: tag, commit, workflow run, assets, verification, scope)
 docs/spikes/                 Recorded generic spike conclusions
 docs/parity-differences.md   Desktop v0.6.1 vs Android differences and test parity
 ```
 
 ## Releases
 
-**v0.1.0 has been released** on 2027-01-02:
+**v0.1.1 has been released** on 2027-01-02 as the first **release-signed** version:
+[TuneUnseal Android v0.1.1](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.1)
+(published `2027-01-02T16:45:03Z`, not draft/prerelease; tag `v0.1.1` (annotated) at commit
+`1d8a01597ff6c30ff15683e26d7b0b2e6d5af542`; release workflow run
+[`53326172143`](https://github.com/yyn0210/tuneunseal-android/actions/runs/53326172143) **success**;
+`main` push CI run `53325910028` **success**). v0.1.1 has the same application scope as v0.1.0
+(M0–M4, no application feature code changes) and does **not** include M5 (online search/5-plugin
+integration/playback cache/downloads), M6 auto-update v2 or M7. M5 is the current development line
+and is not part of v0.1.1. `versionName` is `0.1.1` (debug preview `0.1.1-debug`) and `versionCode`
+remains `1` (the current tag-push default, same as v0.1.0; the increment scheme for future versions
+is still to be decided). See [`docs/releases/v0.1.1.md`](docs/releases/v0.1.1.md) for the public
+release record.
+
+The repository has all four release-signing Secrets configured, so v0.1.1 was published via the
+**signing path** as a **release-signed APK/AAB plus a debug-signed preview APK** (no `-unsigned`
+assets). The 14 actual Release assets (authoritative list: the GitHub Release page and
+`SHA256SUMS.txt`) are:
+
+- `tuneunseal-v0.1.1.apk` — **release-signed** release APK (R8 minified + resource shrunk);
+  **installable**
+- `tuneunseal-v0.1.1.aab` — **signed** Android App Bundle
+- `tuneunseal-v0.1.1-debug.apk` — **debug-signed preview package**: installable for preview only,
+  debuggable, contains the debug-only `PluginCliDebugReceiver`, **not production-signed** and not for
+  distribution
+- `tuneunseal-v0.1.1-sbom-app.json`, `tuneunseal-v0.1.1-sbom-plugin-host.json` — CycloneDX SBOMs
+- `THIRD_PARTY_NOTICES.md` (146 components), `LICENSE`, `NOTICE`, `PRIVACY.md`, `TERMS.md`,
+  `COPYRIGHT.md`, `TAKEDOWN.md`, `SECURITY.md` — third-party notices and compliance documents
+- `SHA256SUMS.txt` — SHA-256 checksums for every other asset (13 entries)
+
+Release-run verification results: release APK badging `versionCode='1' versionName='0.1.1'`, debug
+APK `versionCode='1' versionName='0.1.1-debug'`; `apksigner` verified the release APK (`Verifies`,
+APK Signature Scheme v2, 1 signer, certificate subject `CN=TuneUnseal, OU=Release, O=TuneUnseal, C=CN`,
+certificate SHA-256 matching the configured release certificate, truncated `BF:D9:C7:BB:...:6B:EC`);
+AAB `jarsigner` verification `jar verified` with the same certificate subject; the debug preview is
+debug-signed; `sha256sum -c SHA256SUMS.txt` passed all 13 entries; the Release asset list matched
+the expected 14 assets; sensitive and prohibited-content scans passed.
+
+Verify downloaded v0.1.1 assets with `SHA256SUMS.txt` (all assets in the same directory):
+
+```bash
+sha256sum -c SHA256SUMS.txt        # Linux
+shasum -a 256 -c SHA256SUMS.txt    # macOS
+```
+
+Use the GitHub Release asset list and `SHA256SUMS.txt` as the authoritative source for assets and
+checksums. See [`docs/release-process.md`](docs/release-process.md) for the runbook and
+[`docs/release-notes-v0.1.1.md`](docs/release-notes-v0.1.1.md) for the v0.1.1 release notes.
+
+### Historical release: v0.1.0 (unsigned)
+
+**v0.1.0 was released** on 2027-01-02 (historical, unsigned):
 [TuneUnseal Android v0.1.0](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0)
 (published `2027-01-02T10:44:42Z`; tag `v0.1.0` at commit `189276c9c11eeac5f6ea916f00717f4d2ec5b8e8`;
 release workflow run [`53285807614`](https://github.com/yyn0210/tuneunseal-android/actions/runs/53285807614)
@@ -339,9 +397,10 @@ workflow and does **not** include M5 (online search/5-plugin integration/playbac
 M6 auto-update v2 or M7. M5 is the current development line and is not part of v0.1.0. See
 [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md) for the public release record.
 
-The repository currently has 0 release-signing Secrets, so v0.1.0 was published as an **unsigned
-release APK/AAB plus a debug-signed preview APK**. The 14 actual Release assets (authoritative list:
-the GitHub Release page and `SHA256SUMS.txt`) are:
+The repository had 0 release-signing Secrets when v0.1.0 was released, so v0.1.0 remains an
+**unsigned release APK/AAB plus a debug-signed preview APK**; its Assets and Release are kept
+unchanged, not re-signed and not overwritten. The 14 historical v0.1.0 Release assets (authoritative
+list: the GitHub Release page and `SHA256SUMS.txt`) are:
 
 - `tuneunseal-v0.1.0-unsigned.apk` — unsigned release APK (R8 minified + resource shrunk);
   **not directly installable** (`INSTALL_PARSE_FAILED_NO_CERTIFICATES`), only for size/content checks
@@ -355,19 +414,10 @@ the GitHub Release page and `SHA256SUMS.txt`) are:
   `TAKEDOWN.md`, `SECURITY.md` — third-party notices and compliance documents
 - `SHA256SUMS.txt` — SHA-256 checksums for every other asset
 
-`tuneunseal-v0.1.0.apk` and `tuneunseal-v0.1.0.aab` are **not generated** because no complete set of
-release-signing Secrets is configured; signed assets (`tuneunseal-<tag>.apk`/`.aab`) are produced only
-by future tag releases once all four Secrets are configured. Verify downloaded assets with
-`SHA256SUMS.txt`:
-
-```bash
-sha256sum -c SHA256SUMS.txt        # Linux
-shasum -a 256 -c SHA256SUMS.txt    # macOS
-```
-
-Use the GitHub Release asset list and `SHA256SUMS.txt` as the authoritative source for assets and
-checksums. See [`docs/release-process.md`](docs/release-process.md) for the runbook and
-[`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md) for the release notes.
+`tuneunseal-v0.1.0.apk` and `tuneunseal-v0.1.0.aab` were **not generated** for v0.1.0 because no
+complete set of release-signing Secrets was configured at that time; signed assets
+(`tuneunseal-<tag>.apk`/`.aab`, as in v0.1.1) are produced by tag releases once all four Secrets are
+configured.
 
 ## Building
 
@@ -399,10 +449,12 @@ python tools/sensitive_scan.py                        # fail closed on artifacts
 
 ### Release signing
 
-By default the repository still has **no keystore and no default signing configuration**.
-`:app:assembleRelease` produces `app/build/outputs/apk/release/app-release-unsigned.apk` (and
-`:app:bundleRelease` an unsigned AAB); that APK is **not installable** and is only for local size/content
-checks. `AppConfig.AUTO_INSTALL_ENABLED` remains `false`.
+By default the repository still has **no committed keystore and no default local signing
+configuration**. `:app:assembleRelease` produces
+`app/build/outputs/apk/release/app-release-unsigned.apk` (and `:app:bundleRelease` an unsigned AAB);
+that APK is **not installable** and is only for local size/content checks. The repository has all
+four GitHub Actions release-signing Secrets configured, and the v0.1.1 tag release used the signed
+path (see [Releases](#releases)). `AppConfig.AUTO_INSTALL_ENABLED` remains `false`.
 
 Release signing is **optional** and enabled only when all four inputs are present, via environment
 variables (used by `.github/workflows/release.yml`, where the keystore is decoded from GitHub Secrets
@@ -417,8 +469,9 @@ into `$RUNNER_TEMP` at runtime) or matching Gradle properties:
 
 When all four are set, the `release` build type gets a release signing config and produces
 `app-release.apk` / `app-release.aab`; with none set it stays unsigned; a local Gradle build with only
-some set fails closed. In the release workflow, missing or incomplete GitHub Actions Secrets leave the
-release unsigned (incomplete secrets also emit a warning). Secrets/keystores are never committed,
+some set fails closed. In the release workflow, all four release-signing Secrets are currently
+configured in this repository (used for v0.1.1); missing or incomplete GitHub Actions Secrets leave
+the release unsigned (incomplete secrets also emit a warning). Secrets/keystores are never committed,
 logged, uploaded as artifacts or attached to a Release. The GitHub Actions Secrets names used by the
 workflow are `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and
 `RELEASE_KEY_PASSWORD` (all four enable signing).
@@ -430,8 +483,10 @@ re-run entry, and an already existing Release for the same tag fails closed (nev
 Version names/codes are overridden with `-PversionName=X.Y.Z -PversionCode=<n>`; debug builds keep the
 `-debug` suffix (e.g. `0.1.0-debug`). The workflow always attaches a debug-signed preview APK for
 installable previews; see [`docs/release-process.md`](docs/release-process.md) for the full runbook
-(tag push trigger, v0.1.0 baseline excluding M5, secret rotation/cleanup and post-release verification),
-and [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md) for the v0.1.0 asset list and scope.
+(tag push trigger, v0.1.1 signed release baseline excluding M5, secret rotation/cleanup and
+post-release verification), [`docs/release-notes-v0.1.1.md`](docs/release-notes-v0.1.1.md) for the
+v0.1.1 signed asset list and scope, and [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md)
+for the historical v0.1.0 asset list and scope.
 
 ## M1-A persistent core
 
@@ -569,7 +624,9 @@ instrumentation.
 - [`docs/m3-design-spec.md`](docs/m3-design-spec.md)
 - [`docs/m4-design-spec.md`](docs/m4-design-spec.md)
 - [`docs/release-process.md`](docs/release-process.md)
+- [`docs/releases/v0.1.1.md`](docs/releases/v0.1.1.md)
 - [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md)
+- [`docs/release-notes-v0.1.1.md`](docs/release-notes-v0.1.1.md)
 - [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md)
 - [`docs/parity-differences.md`](docs/parity-differences.md)
 - [`docs/spikes/0001-chicory-art.md`](docs/spikes/0001-chicory-art.md)
