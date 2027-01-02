@@ -127,6 +127,7 @@ class ChicoryPluginRuntime(
         method: String,
         paramsJson: String = "null",
         timeoutMillis: Long = limits.timeoutMillis,
+        pluginId: String = "",
     ): PluginCallResponse {
         require(timeoutMillis > 0) { "timeoutMillis must be positive" }
 
@@ -134,7 +135,7 @@ class ChicoryPluginRuntime(
         val paramsBytes = paramsJson.toByteArray(Charsets.UTF_8)
         validateRequest(methodBytes, paramsBytes)
 
-        val invocation = Invocation(methodBytes, paramsBytes, timeoutMillis)
+        val invocation = Invocation(methodBytes, paramsBytes, timeoutMillis, pluginId)
         val worker = Thread(Runnable { invocation.run() }, "tuneunseal-plugin-call").apply {
             isDaemon = true
         }
@@ -237,6 +238,7 @@ class ChicoryPluginRuntime(
         private val methodBytes: ByteArray,
         private val paramsBytes: ByteArray,
         private val timeoutMillis: Long,
+        private val pluginId: String,
     ) : Runnable {
         val timedOut = AtomicBoolean(false)
 
@@ -261,7 +263,10 @@ class ChicoryPluginRuntime(
 
         private fun execute(): PluginCallResponse {
             val callStart = System.nanoTime()
-            val state = InvocationHostState(limits, hostPorts)
+            val ports = hostPorts.resolver?.resolve(
+                PluginInvocation(pluginId, String(methodBytes, Charsets.UTF_8), String(paramsBytes, Charsets.UTF_8)),
+            ) ?: hostPorts
+            val state = InvocationHostState(limits, ports)
             val wasi = newWasi()
             try {
                 val imports = buildImportValues(wasi, state)
@@ -487,7 +492,7 @@ class ChicoryPluginRuntime(
         )
         val requestJson = decodeUtf8Strict(bytes, "http_request 请求", PluginFailureKind.ABI_VIOLATION)
         val envelope = try {
-            hostPorts.http.request(requestJson)
+            state.ports.http.request(requestJson)
         } catch (e: Exception) {
             throw PluginCallException(
                 PluginFailureKind.INTERNAL,
@@ -521,13 +526,22 @@ class ChicoryPluginRuntime(
 
     private fun handleConfigGet(instance: Instance, args: LongArray, state: InvocationHostState): Long {
         state.hostCallCount++
-        val envelope = """{"ok":true,"data":{"config":{},"secret_keys":[]}}"""
+        // Ignore pointer/length per spec; still bound the guest args shape.
+        val envelope = try {
+            state.ports.config.get()
+        } catch (e: Exception) {
+            throw PluginCallException(
+                PluginFailureKind.INTERNAL,
+                "宿主 config_get 处理失败：${detail(e)}",
+                e,
+            )
+        }
         return writeGuestResult(instance, envelope.toByteArray(Charsets.UTF_8), state)
     }
 
     private fun handleSecretGet(instance: Instance, args: LongArray, state: InvocationHostState): Long {
         state.hostCallCount++
-        readGuestBytes(
+        val bytes = readGuestBytes(
             instance,
             "secret_get",
             args,
@@ -535,14 +549,22 @@ class ChicoryPluginRuntime(
             lenIndex = 1,
             maxLen = limits.maxSecretRequestJsonBytes,
         )
-        val envelope =
-            """{"ok":false,"error":{"code":"permission_denied","message":"M0 宿主桩未接入密钥存储"}}"""
+        val requestJson = decodeUtf8Strict(bytes, "secret_get 请求", PluginFailureKind.ABI_VIOLATION)
+        val envelope = try {
+            state.ports.secret.get(requestJson)
+        } catch (e: Exception) {
+            throw PluginCallException(
+                PluginFailureKind.INTERNAL,
+                "宿主 secret_get 处理失败：${detail(e)}",
+                e,
+            )
+        }
         return writeGuestResult(instance, envelope.toByteArray(Charsets.UTF_8), state)
     }
 
     private fun handleFileRequest(instance: Instance, args: LongArray, state: InvocationHostState): Long {
         state.hostCallCount++
-        readGuestBytes(
+        val bytes = readGuestBytes(
             instance,
             "file_request",
             args,
@@ -550,8 +572,16 @@ class ChicoryPluginRuntime(
             lenIndex = 1,
             maxLen = limits.maxFileRequestJsonBytes,
         )
-        val envelope =
-            """{"ok":false,"error":{"code":"permission_denied","message":"M0 宿主桩未接入文件授权"}}"""
+        val requestJson = decodeUtf8Strict(bytes, "file_request 请求", PluginFailureKind.ABI_VIOLATION)
+        val envelope = try {
+            state.ports.file.request(requestJson)
+        } catch (e: Exception) {
+            throw PluginCallException(
+                PluginFailureKind.INTERNAL,
+                "宿主 file_request 处理失败：${detail(e)}",
+                e,
+            )
+        }
         return writeGuestResult(instance, envelope.toByteArray(Charsets.UTF_8), state)
     }
 

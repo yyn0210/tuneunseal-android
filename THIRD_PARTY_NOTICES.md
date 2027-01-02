@@ -10,7 +10,7 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 
 | License | Components |
 | --- | ---: |
-| Apache-2.0 | 140 |
+| Apache-2.0 | 146 |
 
 ## Components
 
@@ -19,6 +19,7 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `androidx.activity:activity` | 1.12.4 | Apache-2.0 |
 | `androidx.activity:activity-compose` | 1.12.4 | Apache-2.0 |
 | `androidx.activity:activity-ktx` | 1.12.4 | Apache-2.0 |
+| `androidx.annotation:annotation` | 1.0.0 | Apache-2.0 |
 | `androidx.annotation:annotation` | 1.9.1 | Apache-2.0 |
 | `androidx.annotation:annotation-experimental` | 1.4.1 | Apache-2.0 |
 | `androidx.annotation:annotation-jvm` | 1.9.1 | Apache-2.0 |
@@ -141,11 +142,16 @@ The list is generated from `./gradlew sbom` (CycloneDX 1.5) and is checked in CI
 | `com.google.guava:failureaccess` | 1.0.2 | Apache-2.0 |
 | `com.google.guava:guava` | 33.3.1-android | Apache-2.0 |
 | `com.google.guava:listenablefuture` | 9999.0-empty-to-avoid-conflict-with-guava | Apache-2.0 |
+| `com.squareup.okhttp3:okhttp` | 4.12.0 | Apache-2.0 |
+| `com.squareup.okio:okio` | 3.6.0 | Apache-2.0 |
+| `com.squareup.okio:okio-jvm` | 3.6.0 | Apache-2.0 |
 | `org.jetbrains:annotations` | 13.0 | Apache-2.0 |
 | `org.jetbrains:annotations` | 23.0.0 | Apache-2.0 |
 | `org.jetbrains.kotlin:kotlin-bom` | 1.8.0 | Apache-2.0 |
 | `org.jetbrains.kotlin:kotlin-stdlib` | 2.2.21 | Apache-2.0 |
 | `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.2.21 | Apache-2.0 |
+| `org.jetbrains.kotlin:kotlin-stdlib-jdk7` | 1.9.10 | Apache-2.0 |
+| `org.jetbrains.kotlin:kotlin-stdlib-jdk8` | 1.9.10 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.10.2 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.10.2 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.10.2 | Apache-2.0 |
