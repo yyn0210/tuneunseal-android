@@ -14,7 +14,7 @@
 ## 2. 发布前准备
 
 1. 待发布 PR 已通过代码审查与独立验证并合并到 `main`，`main` 的 push CI 为 success。
-2. 确认发布基线与范围：公开仓库中每个版本新增/更新 `docs/release-notes-v<X.Y.Z>.md`（例如 `docs/release-notes-v0.1.0.md`）；workflow 在 tag 对应的提交中查找该文件，缺失即失败。**v0.1.0 不包含 M5**（在线搜索/播放缓存/下载）：tag 必须指向包含本发布 workflow 且不含 M5 的发布基线 commit，且该 commit 位于 `origin/main` 历史中；若 M5 先合入 `main`，项目经理需以本 PR 合并 commit 或 cherry-pick 到发布基线的方式确保 tag 提交不含 M5，并在发布记录中写明。
+2. 确认发布基线与范围：公开仓库中每个版本新增/更新 `docs/release-notes-v<X.Y.Z>.md`（例如 `docs/release-notes-v0.1.0.md`）；workflow 在 tag 对应的提交中查找该文件，缺失即失败。**v0.1.0 不包含 M5**（v0.1.1 同，在线搜索/播放缓存/下载）：tag 必须指向包含本发布 workflow 且不含 M5 的发布基线 commit，且该 commit 位于 `origin/main` 历史中；若 M5 先合入 `main`，项目经理需以本 PR 合并 commit 或 cherry-pick 到发布基线的方式确保 tag 提交不含 M5，并在发布记录中写明。
 3. 确认发布基线 commit 与远端状态：`git fetch origin main && git rev-parse origin/main`；如 tag 不直接打在 `main` HEAD 上，核对目标 commit 的 `git merge-base --is-ancestor <commit> origin/main`。
 4. 如采用正式签名，先按第 5 节配置好 4 个 Secrets（全部配置才启用签名；缺失或不完整时按未签名路径发布并打印 warning）。
 5. 发布前本地可选自检（无签名路径）：
@@ -90,7 +90,7 @@ tag 推送触发时 tag 取 `github.ref_name`，`versionCode` 取默认 `1`，`p
 
 ## 5. Release 签名 Secrets（可选）
 
-默认仓库没有任何 keystore 或签名密钥，产出未签名 release APK。若需正式签名，在 GitHub 仓库 Settings → Secrets and variables → Actions 配置以下 4 个 Repository secrets（**全部 4 个齐全才启用签名；缺失或不完整时 workflow 按未签名路径发布并输出 warning**）：
+仓库不保存任何 keystore 或签名密钥文件；未配置 Secrets 时产出未签名 release APK（workflow 的默认未签名路径）。**当前仓库已配置全部 4 项 release 签名 Secrets，v0.1.1 已按签名路径发布**；以下说明保留配置、轮换/清理与未配置/不完整时的行为。若需正式签名，在 GitHub 仓库 Settings → Secrets and variables → Actions 配置以下 4 个 Repository secrets（**全部 4 个齐全才启用签名；缺失或不完整时 workflow 按未签名路径发布并输出 warning**）：
 
 | Secret | 含义 |
 | --- | --- |
@@ -161,7 +161,7 @@ workflow 中的保护措施：
 | push CI（`main`） | run `53285760101`，**success** |
 | GitHub Release | https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0，名称 `TuneUnseal Android v0.1.0`，发布时间 `2027-01-02T10:44:42Z`，非 draft、非 prerelease |
 | Release 说明来源 | `docs/release-notes-v0.1.0.md` |
-| 签名结果 | 仓库当前 0 个签名 Secrets → 未签名 release APK/AAB + debug 签名预览包 |
+| 签名结果 | 发布时仓库 0 个签名 Secrets（当时未配置）→ 未签名 release APK/AAB + debug 签名预览包 |
 
 实际 Release 资产（14 项，全部 uploaded；以 GitHub Release 列表与 `SHA256SUMS.txt` 为准）：
 
@@ -181,3 +181,46 @@ workflow 中的保护措施：
 - `SHA256SUMS.txt`
 
 未生成 `tuneunseal-v0.1.0.apk` / `tuneunseal-v0.1.0.aab`（无完整签名 Secrets，符合第 4 节口径）。公开发布记录见 [`docs/releases/v0.1.0.md`](releases/v0.1.0.md)。
+
+## 10. v0.1.1 发布记录（2027-01-02，签名版）
+
+| 项目 | 值 |
+| --- | --- |
+| tag | `v0.1.1`（annotated tag，tag 对象 `82878c137a018124954e7d8860a6c609431e82bc` → target `1d8a01597ff6c30ff15683e26d7b0b2e6d5af542`，创建并推送于 2027-01-02） |
+| 发布基线 commit | `1d8a01597ff6c30ff15683e26d7b0b2e6d5af542`（PR #11 合并后的 `main`；PR #11 仅新增 `docs/release-notes-v0.1.1.md`，应用功能代码与 v0.1.0 相同，M0–M4，**不含 M5**） |
+| 触发方式 | 推送 `v0.1.1` tag（`push: tags: ['v*']`），workflow 解析 `tag=v0.1.1, versionName=0.1.1, versionCode=1` |
+| Release workflow run | [`53326172143`](https://github.com/yyn0210/tuneunseal-android/actions/runs/53326172143)，**success** |
+| push CI（`main`） | run `53325910028`，**success** |
+| GitHub Release | https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.1，名称 `TuneUnseal Android v0.1.1`，发布时间 `2027-01-02T16:45:03Z`，非 draft、非 prerelease |
+| Release 说明来源 | `docs/release-notes-v0.1.1.md`（Release 正文与仓库文件一致） |
+| 签名结果 | 仓库已配置完整 4 项 release 签名 Secrets（`RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`，仅列名称）→ **签名路径**：release 签名 APK/AAB + debug 签名预览包，无 `-unsigned` 资产 |
+
+实际 Release 资产（14 项，全部 uploaded；以 GitHub Release 列表与 `SHA256SUMS.txt` 为准）：
+
+- `tuneunseal-v0.1.1.apk`（release 签名，可安装）
+- `tuneunseal-v0.1.1.aab`（已签名）
+- `tuneunseal-v0.1.1-debug.apk`（debug 签名预览包，非生产签名，含 debug-only 调试入口，不用于正式分发）
+- `tuneunseal-v0.1.1-sbom-app.json`
+- `tuneunseal-v0.1.1-sbom-plugin-host.json`
+- `THIRD_PARTY_NOTICES.md`
+- `LICENSE`
+- `NOTICE`
+- `PRIVACY.md`
+- `TERMS.md`
+- `COPYRIGHT.md`
+- `TAKEDOWN.md`
+- `SECURITY.md`
+- `SHA256SUMS.txt`
+
+发布运行内核对（fail-closed）：
+
+- 版本：release APK badging `versionCode='1' versionName='0.1.1'`；debug APK `versionCode='1' versionName='0.1.1-debug'`。
+- APK 签名：`apksigner` 验证 `Verifies`、APK Signature Scheme v2、1 signer；证书主体 `CN=TuneUnseal, OU=Release, O=TuneUnseal, C=CN`，证书 SHA-256 与已配置发布证书一致（截断口径 `BF:D9:C7:BB:...:6B:EC`）。
+- AAB 签名：`jarsigner -verify` 验证 `jar verified`，签名证书主体与 release 证书一致。
+- debug 预览包为 debug 签名。
+- `sha256sum -c SHA256SUMS.txt` 13 项全部 `OK`；Release 资产清单 14 项与预期一致；敏感扫描/禁止条目扫描通过。
+- 范围：与 v0.1.0 相同的 M0–M4（应用功能代码无变化），不含 M5、M6，M7 未完成；`AUTO_INSTALL_ENABLED=false` 不变。
+- `versionCode`：`1` 为现 tag 推送路径默认值（与 v0.1.0 相同）；后续版本 `versionCode` 递增方案待定。v0.1.0 的未签名 release 包不可安装，v0.1.1 是首个可安装的签名 release。
+- 历史 Release：v0.1.0 的 14 项未签名资产保持不变，未重签、未覆盖。
+
+公开发布记录见 [`docs/releases/v0.1.1.md`](releases/v0.1.1.md)；v0.1.1 发布说明见 [`docs/release-notes-v0.1.1.md`](release-notes-v0.1.1.md)。
