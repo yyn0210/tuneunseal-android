@@ -47,6 +47,9 @@ class OnlineNetGuardTest {
             "224.0.0.1", "255.255.255.255", "192.0.2.1", "198.51.100.1", "203.0.113.1",
             "::1", "::", "fc00::1", "fd00::1", "fe80::1", "fec0::1", "ff02::1",
             "2001:db8::1", "::ffff:127.0.0.1",
+            // 6to4 and NAT64 embedded IPv4 private/loopback targets.
+            "2002:7f00:1::", "2002:a00:1::", "2002:c0a8:101::",
+            "64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::c0a8:101",
         )
         for (ip in blocked) {
             val address = InetAddress.getByName(ip)
@@ -55,6 +58,8 @@ class OnlineNetGuardTest {
         val allowed = listOf(
             "93.184.216.34", "8.8.8.8", "172.15.255.255", "172.32.0.1", "100.63.255.255",
             "100.128.0.1", "2606:2800:220:1:248:1893:25c8:1946",
+            // 6to4 and NAT64 wrappers around the public 93.184.216.34.
+            "2002:5db8:d822::", "64:ff9b::5db8:d822",
         )
         for (ip in allowed) {
             val address = InetAddress.getByName(ip)

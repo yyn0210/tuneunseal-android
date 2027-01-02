@@ -35,6 +35,11 @@ import kotlinx.coroutines.launch
  * in a persistent notification. When the queue becomes inactive it removes the
  * foreground notification, optionally posts a completion summary, and stops.
  *
+ * Every enqueue starts the service again, so overlapping starts increment the
+ * start id; [OnlineDownloadServiceLifecycle] records the latest id and the
+ * service stops with it (the observer is started once and cancelled when the
+ * queue drains).
+ *
  * Starting the service is best-effort: if Android rejects the foreground start
  * (e.g. restricted background launch or missing notification permission) the
  * download queue still runs in-process without crashing.
@@ -43,7 +48,7 @@ class OnlineDownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observeJob: Job? = null
-    private var sawActive = false
+    private val lifecycle = OnlineDownloadServiceLifecycle()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -55,33 +60,35 @@ class OnlineDownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val queue = OnlineHost.get(this).queue
         val initial = queue.state.value
-        val started = runCatching {
-            ServiceCompat.startForeground(
-                this,
-                ONGOING_NOTIFICATION_ID,
-                buildOngoingNotification(initial),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        }.onFailure { error ->
-            Log.w(TAG, "Unable to start download foreground service", error)
-        }.isSuccess
-        if (!started) {
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        if (initial.active) sawActive = true
-        if (!initial.active) {
-            finish(initial, startId)
-            return START_NOT_STICKY
-        }
-        if (observeJob == null) {
-            observeJob = scope.launch {
-                queue.state.collect { state ->
-                    if (state.active) {
-                        sawActive = true
-                        notifyOngoing(state)
-                    } else {
-                        finish(state, startId)
+        when (val decision = lifecycle.onStartCommand(startId, initial.active)) {
+            OnlineDownloadServiceLifecycle.StartDecision.Inactive -> {
+                finish(initial)
+                return START_NOT_STICKY
+            }
+            is OnlineDownloadServiceLifecycle.StartDecision.Active -> {
+                val started = runCatching {
+                    ServiceCompat.startForeground(
+                        this,
+                        ONGOING_NOTIFICATION_ID,
+                        buildOngoingNotification(initial),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    )
+                }.onFailure { error ->
+                    Log.w(TAG, "Unable to start download foreground service", error)
+                }.isSuccess
+                if (!started) {
+                    stopSelf(lifecycle.onForegroundStartFailed())
+                    return START_NOT_STICKY
+                }
+                if (decision.startObserver) {
+                    observeJob = scope.launch {
+                        queue.state.collect { state ->
+                            if (state.active) {
+                                notifyOngoing(state)
+                            } else {
+                                finish(state)
+                            }
+                        }
                     }
                 }
             }
@@ -89,17 +96,18 @@ class OnlineDownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    // Permission and channel state are checked by canPostNotifications(); the
-    // notify call is additionally wrapped in runCatching (SecurityException).
+    // Permission and channel state are checked inside the lifecycle decision;
+    // the notify call is additionally wrapped in runCatching (SecurityException).
     @SuppressLint("MissingPermission")
-    private fun finish(state: OnlineDownloadQueueState, startId: Int) {
+    private fun finish(state: OnlineDownloadQueueState) {
         observeJob?.cancel()
         observeJob = null
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
         val snapshot = downloadNotificationSnapshot(state)
-        if (snapshot.completion != null && canPostNotifications()) {
+        val decision = lifecycle.finish(snapshot.completion, canPostNotifications())
+        if (decision.notifyCompletionSequence != null) {
             runCatching {
                 NotificationManagerCompat.from(this).notify(
                     COMPLETION_NOTIFICATION_ID,
@@ -107,7 +115,7 @@ class OnlineDownloadService : Service() {
                 )
             }
         }
-        stopSelf(startId)
+        stopSelf(decision.stopId)
     }
 
     override fun onDestroy() {
@@ -125,7 +133,7 @@ class OnlineDownloadService : Service() {
             getString(R.string.download_notification_channel_name),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = getString(R.string.download_notification_channel_name)
+            description = getString(R.string.download_notification_channel_description)
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)

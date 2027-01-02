@@ -107,6 +107,7 @@ class OnlineDownloadQueue(
     private val lock = Any()
     private val inFlight = HashSet<String>()
     private val activeBatches = HashMap<Long, BatchProgress>()
+    private val pendingByBatch = HashMap<Long, LinkedHashSet<String>>()
     private val rows = LinkedHashMap<String, DownloadRowState>()
     private var singleActive = 0
     private var queuedOrRunning = 0
@@ -147,7 +148,7 @@ class OnlineDownloadQueue(
             queuedOrRunning += 1
             publishLocked()
         }
-        scope.launch {
+        val job = scope.launch {
             var started = false
             try {
                 singleSemaphore.withPermit {
@@ -214,6 +215,21 @@ class OnlineDownloadQueue(
                 throw e
             }
         }
+        // A scope cancelled before the coroutine body runs still completes the
+        // job with CancellationException; clean the synchronously recorded
+        // in-flight state so the queue cannot stay active forever.
+        job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                synchronized(lock) {
+                    if (inFlight.remove(key)) {
+                        rows.remove(key)
+                        singleActive = (singleActive - 1).coerceAtLeast(0)
+                        queuedOrRunning = (queuedOrRunning - 1).coerceAtLeast(0)
+                        publishLocked()
+                    }
+                }
+            }
+        }
         return true
     }
 
@@ -236,12 +252,15 @@ class OnlineDownloadQueue(
             }
             if (accepted.isEmpty()) return BatchEnqueueOutcome.AllInFlight
             batchId = batchIds.incrementAndGet()
+            val pending = LinkedHashSet<String>()
             for (track in accepted) {
                 val key = track.key()
                 inFlight.add(key)
                 rows[key] = DownloadRowState(DownloadTaskStatus.QUEUED)
+                pending.add(key)
             }
             queuedOrRunning += accepted.size
+            pendingByBatch[batchId] = pending
             activeBatches[batchId] = BatchProgress(
                 id = batchId,
                 total = accepted.size,
@@ -256,15 +275,13 @@ class OnlineDownloadQueue(
             publishLocked()
         }
 
-        scope.launch {
+        val job = scope.launch {
             val semaphore = Semaphore(concurrency.coerceAtLeast(1))
             coroutineScope {
                 for (track in accepted) {
                     launch {
-                        var started = false
                         try {
                         semaphore.withPermit {
-                            started = true
                             val key = track.key()
                             markRunning(key)
                             try {
@@ -280,16 +297,10 @@ class OnlineDownloadQueue(
                                         success = true,
                                         coverWarning = outcome.coverWarning,
                                     )
-                                    inFlight.remove(key)
-                                    queuedOrRunning = (queuedOrRunning - 1).coerceAtLeast(0)
+                                    finishBatchKeyLocked(batchId, key)
                                     publishLocked()
                                 }
                             } catch (e: CancellationException) {
-                                synchronized(lock) {
-                                    inFlight.remove(key)
-                                    queuedOrRunning = (queuedOrRunning - 1).coerceAtLeast(0)
-                                    publishLocked()
-                                }
                                 throw e
                             } catch (e: Throwable) {
                                 val message = errorMessage(e)
@@ -299,23 +310,15 @@ class OnlineDownloadQueue(
                                         message = message,
                                     )
                                     updateBatchLocked(batchId, success = false, error = message)
-                                    inFlight.remove(key)
-                                    queuedOrRunning = (queuedOrRunning - 1).coerceAtLeast(0)
+                                    finishBatchKeyLocked(batchId, key)
                                     publishLocked()
                                 }
                             }
                         }
                         } catch (e: CancellationException) {
-                            if (!started) {
-                                val key = track.key()
-                                synchronized(lock) {
-                                    if (inFlight.remove(key)) {
-                                        rows.remove(key)
-                                        queuedOrRunning = (queuedOrRunning - 1).coerceAtLeast(0)
-                                        publishLocked()
-                                    }
-                                }
-                            }
+                            // Parent scope cancellation: the job completion
+                            // handler below cleans all remaining keys and the
+                            // batch so activeBatches cannot stay active.
                             throw e
                         }
                     }
@@ -325,6 +328,13 @@ class OnlineDownloadQueue(
                 finishBatchLocked(batchId)
             }
             onBatchComplete(summary)
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                synchronized(lock) {
+                    abandonBatchLocked(batchId)
+                }
+            }
         }
         return BatchEnqueueOutcome.Accepted(
             accepted = accepted.size,
@@ -376,7 +386,39 @@ class OnlineDownloadQueue(
         )
     }
 
+    private fun finishBatchKeyLocked(batchId: Long, key: String) {
+        inFlight.remove(key)
+        queuedOrRunning = (queuedOrRunning - 1).coerceAtLeast(0)
+        pendingByBatch[batchId]?.remove(key)
+    }
+
+    /**
+     * Clean up a batch whose coroutine was cancelled (for example a process
+     * level scope shutdown) so `activeBatches` cannot keep the queue and the
+     * foreground service active. Cancellation is not a completion, so no
+     * `lastCompletion` is recorded.
+     */
+    private fun abandonBatchLocked(batchId: Long) {
+        val progress = activeBatches.remove(batchId)
+        val pending = pendingByBatch.remove(batchId)
+        if (pending != null) {
+            for (key in pending) {
+                if (inFlight.remove(key)) {
+                    rows.remove(key)
+                    queuedOrRunning = (queuedOrRunning - 1).coerceAtLeast(0)
+                }
+            }
+        }
+        if (progress != null && latestBatchId == batchId) {
+            lastFinishedBatch = progress.copy(active = false)
+        }
+        if (progress != null || pending != null) {
+            publishLocked()
+        }
+    }
+
     private fun finishBatchLocked(batchId: Long): BatchDownloadSummary {
+        pendingByBatch.remove(batchId)
         val finished = activeBatches.remove(batchId) ?: BatchProgress(
             id = batchId,
             total = 0,

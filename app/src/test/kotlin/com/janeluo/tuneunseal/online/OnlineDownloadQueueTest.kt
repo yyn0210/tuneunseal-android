@@ -6,10 +6,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -307,5 +310,70 @@ class OnlineDownloadQueueTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `cancelling queue scope clears active batch pending keys and queued rows`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val queue = OnlineDownloadQueue(
+            engine = OnlineDownloadEngine { t, _ ->
+                // Whichever track gets the single permit first blocks here;
+                // the other one stays queued behind the semaphore.
+                started.complete(Unit)
+                gate.await()
+                DownloadOutcome(fileName = "${t.id}.mp3")
+            },
+            scope = scope,
+            concurrency = 1,
+        )
+        val first = track("first")
+        val second = track("second")
+        assertEquals(
+            BatchEnqueueOutcome.Accepted(accepted = 2, skipped = 0),
+            queue.enqueueBatch(listOf(first, second), directory),
+        )
+        withTimeout(5_000) { started.await() }
+        assertTrue(queue.state.value.active)
+        scope.cancel()
+        withTimeout(5_000) {
+            while (queue.state.value.active) delay(10)
+        }
+        val state = queue.state.value
+        assertFalse("state should be inactive: $state", state.active)
+        assertEquals(false, state.batch?.active)
+        assertNull(state.lastCompletion)
+        assertTrue("rows should be empty: ${state.rows}", state.rows.isEmpty())
+        assertEquals(0, state.queuedOrRunning)
+    }
+
+    @Test
+    fun `enqueue on a cancelled scope does not leave the queue active`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope.cancel()
+        val queue = OnlineDownloadQueue(
+            engine = OnlineDownloadEngine { _, _ -> error("must not run") },
+            scope = scope,
+        )
+        // Single and batch both clean up synchronously recorded state when the
+        // scope is already cancelled and the launched coroutine never runs.
+        assertTrue(queue.enqueueSingle(track("single"), directory))
+        withTimeout(5_000) {
+            while (queue.state.value.active) delay(10)
+        }
+        assertFalse("state should be inactive: ${queue.state.value}", queue.state.value.active)
+        assertTrue("rows should be empty: ${queue.state.value.rows}", queue.state.value.rows.isEmpty())
+        assertEquals(
+            BatchEnqueueOutcome.Accepted(accepted = 1, skipped = 0),
+            queue.enqueueBatch(listOf(track("batch")), directory),
+        )
+        withTimeout(5_000) {
+            while (queue.state.value.active) delay(10)
+        }
+        assertFalse(queue.state.value.active)
+        assertEquals(false, queue.state.value.batch?.active)
+        assertTrue("rows should be empty: ${queue.state.value.rows}", queue.state.value.rows.isEmpty())
+        assertEquals(0, queue.state.value.queuedOrRunning)
     }
 }

@@ -7,6 +7,9 @@
 > `cover_warning`）、在线页与设置页集成、双语/明暗/无障碍/响应式，以及单测与文档。自动更新（M6）、
 > 法律与真机验收（M7）不在本文范围内。
 >
+> 实现状态：实现与本地验证证据已具备；M5 里程碑（PRODUCT-194）尚未验收，需审查与独立验证；OS-09
+> 真实 5 插件联调需在私有环境独立验证（见 §10）。
+>
 > 已确认默认决策：下载使用前台服务 `dataSync` + 常驻通知；API 29+ 默认保存到 `MediaStore.Downloads`
 > 下的 `Download/TuneUnseal`（无需存储权限），API 28 回落应用私有 `filesDir/downloads`；自定义目录用
 > SAF `ACTION_OPEN_DOCUMENT_TREE` 并持久化读写授权；播放采用“先缓存后播放”（OS-06 取舍）；封面嵌入失败
@@ -22,7 +25,7 @@
 | `core:library` | `CoverEmbedder.kt` + `TagWriter.applyCover/verifyCover`（MP3/FLAC/WAV/MP4/OGG 封面写入：同目录临时副本 → 写入 → 读回校验 → 替换；任何失败清理临时文件且不破坏原始字节；容器不支持抛 `CoverEmbedException`） |
 | `core:model` | `Settings.kt`：`online_sources`/`online_sources_set`/`online_limit`（5–50 钳位、去重、未设置默认全选、主动全不选持久化、未知 ID 保留、`onlineSelectedSourcesFor` 只取当前可用顺序）、`download_dir`（SAF tree URI 或桌面绝对路径合法，空为默认；`isSafTreeUri` 严格校验 scheme/authority/tree id/无 query/fragment/穿越/空白）、`withDownloadDir`/`withOnlineLimit`/`withOnlineSelectedSources`/`toggledOnlineSource` |
 | `feature:online` | `OnlineUiState.kt`（纯展示模型/格式化/筛选可见集/隐藏计数/选择切换与裁剪/限制钳位/来源名与错误格式/未确认辅助函数）；`OnlineScreen.kt`（在线页：搜索栏、校验/状态横幅、下载目录提示、无插件/停用插件空态 + “前往插件管理”、来源 `FilterChip` + 全选/全不选 + 每源条数滑块 5–50、筛选/隐藏摘要/显示不可播放开关、单源/全部失败错误横幅（“全部音源搜索失败”）、搜索/探测进度、全选 + 批量下载 + 进度、≥840dp 宽表 / 窄卡片、行内勾选/播放/下载与下载状态/封面警告、空/全隐藏/筛选无结果态、无障碍语义）；`OnlineSettingsSection.kt`（设置页“在线搜索”与“下载目录”两节：来源选择、限制滑块、当前生效目录、默认/自定义状态、选择目录/恢复默认、保留说明） |
-| `app` | `online/DownloadDirPlanning.kt`（`planDownloadDir` 纯逻辑：SAF/默认 MediaStore/API 28 应用私有回落/非法自定义值回落并标记；`decodeSafTreeDisplay`；`audioMimeForExt`；`UniqueDownloadNameAllocator` 保留名 + 现有名分配 ` (n)`）；`online/AndroidDownloadDirectories.kt`（`MediaStoreDownloadDirectory`：`IS_PENDING` 插入、唯一命名、读取实际 `DISPLAY_NAME`、失败重试与删除；`SafTreeDownloadDirectory`：持久化授权校验、`DocumentFile` 创建/写入/失败删除；`resolveDownloadDirectory`；缓存目录 `.part` 临时文件 `.tuneunseal-<token>.part`）；`online/OnlineDownloadQueue.kt`（批量每批独立 `Semaphore(3)`、单曲信号量、进行中去重、行状态/批次计数/最近完成、失败不中断、`clearFinishedRows`、完成回调）；`online/OnlineDownloadNotifications.kt`（通知快照/进度纯函数）；`online/OnlineDownloadService.kt`（`dataSync` 前台服务：常驻进度通知、完成通知、通知权限拒绝时降级、启动失败不崩溃、队列不活跃即停止）；`online/OnlineCoordinator.kt`（进程级 `OnlineHost`：插件音源刷新、设置流、搜索代际+取消、播放缓存→`PlaybackController.playQueue`、单曲/批量入队并启动前台服务、队列状态映射到 UI 状态、完成提示）；`ui/AppViewModel.kt`（在线状态流与动作）；`ui/TuneUnsealApp.kt`（第 5 个底部入口 `Online` 路由 `online`、在线页、设置页在线/下载槽位、SAF 目录选择与持久授权、插件变更/恢复前台刷新、播放前通知权限申请）；`feature:settings`（`onlineSettingsSlot` 扩展点）；`feature:plugins`（`onPluginsChanged` 回调：安装/卸载/启停后触发音源刷新） |
+| `app` | `online/DownloadDirPlanning.kt`（`planDownloadDir` 纯逻辑：SAF/默认 MediaStore/API 28 应用私有回落/非法自定义值回落并标记；`decodeSafTreeDisplay`；`audioMimeForExt`；`UniqueDownloadNameAllocator` 保留名 + 现有名分配 ` (n)`）；`online/AndroidDownloadDirectories.kt`（`MediaStoreDownloadDirectory`：`IS_PENDING` 插入、唯一命名、读取实际 `DISPLAY_NAME`、失败重试与删除；`SafTreeDownloadDirectory`：持久化授权校验、`DocumentFile` 创建/写入/失败删除；`resolveDownloadDirectory`；缓存目录 `.part` 临时文件 `.tuneunseal-<token>.part`）；`online/OnlineDownloadQueue.kt`（批量每批独立 `Semaphore(3)`、单曲信号量、进行中去重、行状态/批次计数/最近完成、失败不中断、`clearFinishedRows`、完成回调、scope 取消时清理残留进行中状态与 `activeBatches`）；`online/OnlineDownloadNotifications.kt`（通知快照/进度纯函数）；`online/OnlineDownloadServiceLifecycle.kt`（纯生命周期策略：记录最新 `startId`、重叠入队后按最新 `startId` 停止、观察器单次启动、不活跃启动跳过前台、完成通知按序号去重）；`online/OnlineDownloadService.kt`（`dataSync` 前台服务：常驻进度通知、完成通知、通知权限拒绝时降级、启动失败不崩溃、队列不活跃按最新 `startId` 停止）；`online/OnlineCoordinator.kt`（进程级 `OnlineHost`：插件音源刷新、设置流、搜索代际+取消、播放缓存→`PlaybackController.playQueue`、单曲/批量入队并启动前台服务、队列状态映射到 UI 状态、完成提示）；`ui/AppViewModel.kt`（在线状态流与动作）；`ui/TuneUnsealApp.kt`（第 5 个底部入口 `Online` 路由 `online`、在线页、设置页在线/下载槽位、SAF 目录选择与持久授权、插件变更/恢复前台刷新、播放前通知权限申请）；`feature:settings`（`onlineSettingsSlot` 扩展点）；`feature:plugins`（`onPluginsChanged` 回调：安装/卸载/启停后触发音源刷新） |
 | 依赖/清单 | 新增 `android.permission.FOREGROUND_SERVICE_DATA_SYNC` 与 `.online.OnlineDownloadService`（`exported=false`、`foregroundServiceType="dataSync"`）；复用 `POST_NOTIFICATIONS`/`FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_MEDIA_PLAYBACK`/`WAKE_LOCK`/`INTERNET`，不新增存储/媒体/位置/录音权限，`allowBackup="false"` 保持；新增运行时依赖 `androidx.documentfile 1.0.0`（M4 目录已有）；不引入 WebView/FFmpeg |
 
 ## 2. 音源发现与设置（OS-01 / OS-02）
@@ -73,12 +76,18 @@
   `OnlineSearchEvent.SourceFinished(sourceId, rows=[], error=<中文可读错误>)`，其它源不受影响，错误按
   请求来源顺序展示“来源名：错误”；全部失败且无结果时显示“全部音源搜索失败”。每源完成立即发出
   `SourceFinished` 增量预览。
-- 阶段 B 探测（仅搜索完成后对有直链线索且缺格式/大小的未隐藏行）：最多 12 个并发探针（轮转分片分配
-  行，`Semaphore(12)` 语义的 `coroutineScope` 工人），共享总预算 `probeBudgetMs=15s`；单次 `resolve`
-  超时 `min(probeMs=6s, 剩余预算)`，预算耗尽后不再发起后续探测，保留阶段性行；单行 `resolve` 无效/
-  失败/超时忽略并保留原行；解析到的格式/大小/封面/`plugin_data` 回填到结果。最后发出 `Done(result)`。
+- 阶段 B 探测（仅搜索完成后对未强制隐藏且缺格式/大小（`!hasSize()`：格式空白或大小 ≤0，`forcedHidden`
+  为插件显式标记不可播/隐藏的行）的行探测，不要求已有 `stream_url`；`resolve` 用于补全直链/格式/大小/
+  封面）：最多 12 个并发探针（轮转分片分配行，`Semaphore(12)` 语义的 `coroutineScope` 工人），共享总
+  预算 `probeBudgetMs=15s`；单次 `resolve` 超时 `min(probeMs=6s, 剩余预算)`，预算耗尽后不再发起后续
+  探测，保留阶段性行；单行 `resolve` 无效/失败/超时忽略并保留原行（`resolve` 返回大小不合理时丢弃该次
+  探测结果，保留原有合法 `stream_url`）；解析到的格式/大小/封面/`plugin_data` 回填到结果。最后发出
+  `Done(result)`。
 - 客户端在全部选中源均结束阶段 A 且搜索仍进行时显示 `probing=true`（“正在补全音频信息…”）。
-- 播放/下载时 `resolve` 单次超时 `resolveMs=15s`，可回退已有合法 `stream_url`（OS-06）。
+- 播放/下载时 `resolve` 单次超时 `resolveMs=15s`，插件调用/解析失败可回退已有合法 `stream_url`
+  （OS-06）；但 `resolve` 成功返回而大小不合理（`stageBSizeOk` 不通过）时直接报错“解析结果大小无效”，
+  即使已有合法 `stream_url` 也不回退（当前决策，由 `resolve rejects implausible resolved sizes` 与
+  下载无效大小用例锁定）；插件缺失/停用不回退。
 - 音频/封面直连 HTTP（`GuardedHttpClient` + `OnlineNetGuard`，生产 `allowPrivateNetwork=false`）：仅由
   宿主下载，插件不直接传输音频字节；拒绝非 http(s)、私网/回环/链路本地/多播/文档网段等目标，DNS 全量
   校验并固定，手动重定向≤5 跳且每跳重新校验，连接 10s、图片/探测 8s、音频下载总 120s，响应体上限
@@ -159,11 +168,15 @@
   - 行状态 `QUEUED → RUNNING → SUCCESS/FAILED`，带 `fileName`/`message`/`coverWarning`；批次状态
     `total/done/success/failure/coverWarnings/active/firstError/firstCoverWarning`；最近完成记录供通知使用。
   - 背景执行：入队后启动 `OnlineDownloadService`（`startForegroundService`，`dataSync` 类型，通知渠道
-    `tuneunseal_downloads`，低重要性、无常驻声音/角标）。常驻通知显示批量进度（`done/total`）或单曲进行中；
-    队列不活跃后移除前台通知、在允许通知时发出完成通知（批量汇总 + 首个错误/封面警告；单曲
-    `已下载：<文件名>`/失败原因/封面警告组合），然后 `stopSelf`。Android 13+ 未授予
-    `POST_NOTIFICATIONS` 或前台启动被拒绝时不崩溃（下载继续在进程内，完成提示改为页面状态条）；服务
-    启动失败 `runCatching` 后 `stopSelf`。
+    `tuneunseal_downloads`，低重要性、名称/描述分离、无常驻声音/角标）。每次 `onStartCommand` 更新最新
+    `startId`；常驻通知显示批量进度（`done/total`）或单曲进行中；队列不活跃后移除前台通知、在允许通知时
+    发出完成通知（批量汇总 + 首个错误/封面警告；单曲 `已下载：<文件名>`/失败原因/封面警告组合；同一完成
+    序号每个服务实例最多通知一次，权限被拒时不补发），然后用最新 `startId` 调用 `stopSelf`（重叠入队
+    后也能真正停止，不残留已启动非前台服务）。`onStartCommand` 时队列已不活跃则跳过 `startForeground`
+    直接收尾，避免通知闪现。Android 13+ 未授予 `POST_NOTIFICATIONS` 或前台启动被拒绝时不崩溃（下载继续
+    在进程内，完成提示改为页面状态条）；服务启动失败 `runCatching` 后按最新 `startId` 停止。
+  - 队列取消（进程级 scope 取消）：批量/单曲的进行中键、行状态与批次计数被清理，残留批次 `active=false`
+    且不计入完成（不发完成通知），避免 `activeBatches` 长期保持活跃导致服务/通知不停止。
   - 成功后：行内/状态条显示“已下载：<文件名>”；有封面警告时追加“已下载，但封面嵌入失败：<原因>”
     （`online_cover_warning_message`）。失败：行内与状态条显示可读中文错误（`下载失败：…`），批量继续。
   - 单曲/批量完成后 UI `batch.summaryMessage` 与状态条使用同一格式化（`online_batch_done`/
@@ -213,7 +226,7 @@
   不可播行降低透明度并显示文本标签而非仅靠颜色；列表项在窄屏支持整行点击播放。
 - 双语：在线页与设置文本在 `core:designsystem` 的 `values/strings.xml` 与 `values-zh-rCN/strings.xml`
   各新增 70 条 `online_*` 与 15 条 `settings_*` 键（含新增 `online_show_hidden_cd`/`online_select_all_cd`）；
-  通知文本在 `app` 的 en/zh 各新增 8 条 `download_notification_*`；`nav_online` 双语；`StringResourceParityTest`
+  通知文本在 `app` 的 en/zh 各新增 9 条 `download_notification_*`（含独立渠道描述）；`nav_online` 双语；`StringResourceParityTest`
   校验键集合与 `%1$s` 占位符一致。状态/错误消息来自 `core:online` 的中国语文案或本地化资源，缺失元数据
   占位符与隐藏计数通过资源本地化渲染。
 
@@ -230,17 +243,17 @@
 | OS-05 | `OnlineContractTest`（尺寸/格式/筛选/隐藏/试听识别）、`OnlineSourcesTest`（隐藏计数/可见集/面板状态）、`OnlineUiStateTest`（占位符/筛选/隐藏/选择/空态辅助） | 占位符与未知歌手/专辑；不可播与 `trial_clip` 隐藏与显示开关；隐藏摘要计数；多关键词 AND/字段前缀/中英文冒号/大小写不敏感；全选仅可见可播；选择裁剪 |
 | OS-06 | `OnlineServiceTest`（`acquire` 8 例：缓存命中不请求、任意已知扩展、忽略 `.part`、Content-Type 推断扩展、短文件/失败清理、错误包装、`plugin_data` 往返）、`OnlineDownloadsTest`（FNV-1a 向量、缓存键相关）、`OnlineNetGuardTest`（私网/回环/DNS 固定/重定向/超限/超时） | 缓存路径与 hash 仅由 source+id 计算；命中不发请求；≤100 MiB/≥32 KiB 与失败清理；`plugin_data` 透传；直连 HTTP 防护 |
 | OS-07 | `DownloadDirPlanningTest`（11 例）、`ModelTest`（SAF URI 与 `download_dir` 清洗）、`OnlineDownloadsTest`（文件目录创建/临时文件/唯一发布/并发不碰撞）、`OnlineUiStateTest` | API 29+ MediaStore 默认、API 28 应用私有回落、SAF 自定义与解码、非法值回落、唯一命名/不覆盖、`.part` 临时文件 |
-| OS-08 | `OnlineDownloadsTest`（文件名清洗/保留名/长度/扩展名/非音频 Content-Type/唯一编号/硬链接或独占创建/并发发布）、`OnlineServiceTest`（下载 9 例：写标签嵌封面+`plugin_data`、封面失败仅警告/不支持容器警告、Content-Type 扩展与唯一命名、URL/格式别名、校验失败无临时/部分文件、resolve 失败回退、并发同名不同文件）、`OnlineDownloadQueueTest`（7 例：成功/失败/进行中去重/每批 3 并发上限/失败隔离与汇总+封面警告/批内与进行中去重/空与全部进行中/清除完成行）、`OnlineDownloadNotificationsTest`（4 例快照/进度/完成）、`CoverEmbedderTest`（4 例：MP3/FLAC/WAV/MP4/OGG 嵌入、替换旧封面、不支持容器与缺失文件不改字节、损坏 MP3 无临时残留） | 校验顺序与失败清理；封面嵌入/警告；3 并发、去重、失败继续、汇总；前台通知快照；文件名与不覆盖 |
+| OS-08 | `OnlineDownloadsTest`（文件名清洗/保留名/长度/扩展名/非音频 Content-Type/唯一编号/硬链接或独占创建/并发发布）、`OnlineServiceTest`（下载 9 例：写标签嵌封面+`plugin_data`、封面失败仅警告/不支持容器警告、Content-Type 扩展与唯一命名、URL/格式别名、校验失败无临时/部分文件、resolve 失败回退、并发同名不同文件）、`OnlineDownloadQueueTest`（10 例：成功/失败/进行中去重/每批 3 并发上限/失败隔离与汇总+封面警告/批内与进行中去重/空与全部进行中/清除完成行/scope 取消清理残留批次与行/已取消 scope 入队不残留活跃状态）、`OnlineDownloadServiceLifecycleTest`（6 例：重叠启动更新最新 `startId` 并按最新 id 停止、完成通知按序号只发一次、通知权限拒绝不补发、不活跃启动跳过前台、前台启动失败按最新 id 停止并重置观察器、重叠入队→队列排空→按最新 id 停止）、`OnlineDownloadNotificationsTest`（4 例快照/进度/完成）、`CoverEmbedderTest`（4 例：MP3/FLAC/WAV/MP4/OGG 嵌入、替换旧封面、不支持容器与缺失文件不改字节、损坏 MP3 无临时残留） | 校验顺序与失败清理；封面嵌入/警告；3 并发、去重、失败继续、汇总；重叠 startId 停止、完成通知去重、取消清理；前台通知快照；文件名与不覆盖 |
 | OS-09 | 公开侧无真实 `.tupkg`：`PluginManagerOnlineGateway` 通过 `PluginManager` 真实扫描/启用状态与插件调用契约测试覆盖；真实 5 插件联调需私有环境（见 §10） | 见 §10 未验证项 |
 | 导航/UI/字符串 | `TopDestinationNavigationTest`（5 个顶层目的地含 `online`）、`StringResourceParityTest`（en/zh 键与占位符）、`OnlineUiStateTest`（展示辅助） | 第 5 入口路由；双语一致；展示逻辑 |
 
-本地全量 `testDebugUnitTest`：**630** 用例全部通过，其中 M5 新增 **113** 例（`core:online` 76、`core:library`
-+4、`app` +24、`feature:online` +9）；M1–M4 的 517 例无回归。
+本地全量 `testDebugUnitTest`：**638** 用例全部通过，其中 M5 新增 **121** 例（`core:online` 76、`core:library`
++4、`app` +32、`feature:online` +9）；M1–M4 的 517 例无回归。
 
 ### 9.2 质量门禁（本地执行）
 
 - `./gradlew :app:assembleDebug`：通过（debug APK）
-- `./gradlew testDebugUnitTest`：630 tests, 0 failures（M5 新增 113，M1–M4 的 517 无回归）
+- `./gradlew testDebugUnitTest`：638 tests, 0 failures（M5 新增 121，M1–M4 的 517 无回归）
 - `./gradlew lintDebug`：0 errors（仅既有/次要警告：版本提示、`InlinedApi`（`dataSync`/通知常量，minSdk 28）、`UseKtx`、`PluralsCandidate` 等）
 - `./gradlew sbom` + `python3 tools/generate_third_party_notices.py --check`：通过（146 组件）
 - `python3 tools/sensitive_scan.py`：通过（公开仓库无 `.tupkg`/密钥/私有标记/真实插件信息）
@@ -279,6 +292,9 @@
 
 ## 10. 验收清单（OS-01..OS-09）
 
+> 本清单记录实现与本地验证证据，不等同于里程碑验收结论；M5（PRODUCT-194）尚未验收，最终验收以
+> 项目所有者确认为准。OS-09 真实 5 插件联调保持未勾选（需私有环境独立验证）。
+
 - [x] OS-01 音源发现过滤有效/启用/含 `online-search`，显示名与 source_id 正确，按 id/name 排序；停用/
       卸载后刷新消失（单测）
 - [x] OS-02 `online_sources`/`online_sources_set`/`online_limit` 同键同规则、默认全选、主动全不选持久化、
@@ -304,4 +320,4 @@
 - [x] 双语（en + zh-rCN 键/占位符一致）、明暗主题、无障碍语义、360/411/800/1600dp 响应式与 1.3x–2.0x
       字体缩放（实现 + 单测/代码审查；模拟器截图见交付记录）
 - [x] 文档：`docs/m5-design-spec.md`、`docs/parity-differences.md`、`README.md`
-- [x] 质量门禁：debug 构建、630 单测、lint 0 errors、SBOM/notices、敏感扫描与扫描回归测试通过
+- [x] 质量门禁：debug 构建、638 单测、lint 0 errors、SBOM/notices、敏感扫描与扫描回归测试通过

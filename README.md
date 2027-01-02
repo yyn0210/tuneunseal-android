@@ -7,7 +7,8 @@ only by user-installed WASM plugins (`.tupkg`) at runtime, under explicit host p
 **v0.1.0 has been released** (2027-01-02): [TuneUnseal Android v0.1.0](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0)
 covers M0–M4 plus the release workflow and does **not** include M5. The public `main` branch continues
 M5 development (online search, 5-plugin integration, playback cache and downloads); M5 is not part of
-v0.1.0.
+v0.1.0, and the M5 milestone is not yet accepted (real 5-plugin integration, OS-09, still needs
+independent verification in a private environment).
 
 The current `main` development line is **M5 — online search, plugins integration, playback cache and
 downloads** on top of the v0.1.0 / M4 baseline: the M0 engineering, compliance and CI baseline; M1
@@ -207,10 +208,11 @@ for v0.1.0; see [`docs/release-process.md`](docs/release-process.md) and the pub
     `OnlineService.kt` (two-phase search: per-source concurrent stage A with per-source error
     isolation and incremental preview, stage B probe up to 12 workers sharing a 15 s budget with 6 s
     per-row timeout; cache-first `acquireOnlineAudio`; `downloadOnlineTrack` with HTTP 2xx /
-    `Content-Length` consistency / 32 KiB–100 MiB / non-audio `Content-Type` rejection and temp
-    cleanup), `OnlineDownloads.kt` (file-name sanitizing, reserved names, unique non-overwriting
-    release, temp `.tuneunseal-<token>.part`), `OnlineCover.kt` (cover fetch validation), and
-    `OnlineNetGuard.kt`/`GuardedHttpClient.kt` (direct HTTP with per-hop private-network blocking,
+    `Content-Length` consistency / 32 KiB–100 MiB / explicit non-audio `Content-Type` rejection and
+    temp cleanup), `OnlineDownloads.kt` (file-name sanitizing, reserved names, unique
+    non-overwriting release, temp `.tuneunseal-<token>.part`), `OnlineCover.kt` (cover fetch
+    validation), and `OnlineNetGuard.kt`/`GuardedHttpClient.kt` (direct HTTP with per-hop
+    private-network blocking including 6to4 `2002::/16` and NAT64 `64:ff9b::/96` embedded IPv4,
     DNS pinning, redirect cap and timeouts; clear-text platform policy applies as in M4).
   - `core:library`: `CoverEmbedder.kt` + `TagWriter.applyCover/verifyCover` write MP3/FLAC/WAV/MP4/OGG
     covers through a temp sibling with read-back verification; unsupported/corrupt containers leave
@@ -288,9 +290,9 @@ for v0.1.0; see [`docs/release-process.md`](docs/release-process.md) and the pub
   [`docs/m3-design-spec.md`](docs/m3-design-spec.md); M4 design/behavior spec:
   [`docs/m4-design-spec.md`](docs/m4-design-spec.md); M5 design/behavior spec:
   [`docs/m5-design-spec.md`](docs/m5-design-spec.md)
-- **Tests and checks**: 630 JVM unit tests across all modules (core:model 74, core:store 68,
+- **Tests and checks**: 638 JVM unit tests across all modules (core:model 74, core:store 68,
   core:library 90, core:designsystem 21, core:online 76, core:playback 101, core:plugin-host 80,
-  feature:online 9, feature:plugins 8, app 103) — M1–M4's 517 tests are unchanged and M5 adds 113;
+  feature:online 9, feature:plugins 8, app 111) — M1–M4's 517 tests are unchanged and M5 adds 121;
   debug APK, Android Lint (0 errors; warnings are pre-existing version/deprecation/inlined-API
   notices; `dataSync` and notification constants remain `InlinedApi` warnings because minSdk is 28),
   CycloneDX SBOM/notices (146 components, all Apache-2.0), sensitive scan and scanner regression
@@ -455,7 +457,7 @@ not in `ANDROID_HOME`, create an untracked `local.properties` with `sdk.dir=...`
 
 ```bash
 ./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest           # JVM unit tests (all modules; 630 total)
+./gradlew testDebugUnitTest           # JVM unit tests (all modules; 638 total)
 ./gradlew lintDebug                   # Android Lint (all modules; 0 errors)
 ./gradlew :app:assembleRelease        # release APK (unsigned unless signing inputs are set; R8 minified + resource shrinking)
 ./gradlew :app:bundleRelease          # release AAB (same signing rules)
@@ -638,9 +640,11 @@ Playback is cache-first: audio is fetched by the host direct HTTP client with pe
 checks into `cacheDir/remote/<source_id>/<hash>.<ext>` (`.part` then rename; replay reads the cache
 without network) and handed to Media3 via `PlaybackController.playQueue`. Downloads run single or
 batch in `OnlineDownloadService` (`dataSync` foreground service, 3 concurrent per batch, in-flight
-dedupe, failures isolated) to MediaStore `Download/TuneUnseal` (API 29+), app-private
-`filesDir/downloads` (API 28) or a user-selected SAF tree with persisted permission. Files are
-validated (HTTP 2xx, `Content-Length`, 32 KiB–100 MiB, audio `Content-Type`), staged as `.part`,
+dedupe, failures isolated; overlapping enqueues stop the service with the latest start id and the
+completion notification is posted at most once) to MediaStore `Download/TuneUnseal` (API 29+),
+app-private `filesDir/downloads` (API 28) or a user-selected SAF tree with persisted permission.
+Files are validated (HTTP 2xx, `Content-Length`, 32 KiB–100 MiB, rejecting explicit non-audio
+`Content-Type`), staged as `.part`,
 published under unique non-overwriting names (` (n)`), and get a best-effort embedded cover whose
 failure only adds a warning. The `Online` bottom tab hosts search/results and links empty states to
 plugin management; Settings adds online sources/limit and download-folder sections. Full behavior,

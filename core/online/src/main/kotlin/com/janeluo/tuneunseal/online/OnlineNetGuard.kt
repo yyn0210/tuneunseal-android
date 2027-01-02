@@ -50,6 +50,16 @@ object OnlineNetGuard {
             if (b0 == 0x20 && b1 == 0x01 && raw[2] == 0x0D.toByte() && raw[3] == 0xB8.toByte()) {
                 return true // documentation 2001:db8::/32
             }
+            // 6to4 2002::/16 embeds an IPv4 address in bytes 2..5.
+            if (b0 == 0x20 && b1 == 0x02) {
+                return isBlockedIp(InetAddress.getByAddress(raw.copyOfRange(2, 6)))
+            }
+            // NAT64 well-known prefix 64:ff9b::/96 embeds an IPv4 address in bytes 12..15.
+            if (b0 == 0x00 && b1 == 0x64 && raw[2] == 0xFF.toByte() && raw[3] == 0x9B.toByte() &&
+                (4..11).all { raw[it] == 0.toByte() }
+            ) {
+                return isBlockedIp(InetAddress.getByAddress(raw.copyOfRange(12, 16)))
+            }
             return false
         }
         return false

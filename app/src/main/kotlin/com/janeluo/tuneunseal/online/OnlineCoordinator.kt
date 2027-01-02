@@ -105,6 +105,8 @@ class OnlineCoordinator(
     private var playJob: Job? = null
     private val playLock = Any()
     private var playGeneration = 0L
+    private val sourcesLock = Any()
+    private var sourcesGeneration = 0L
 
     @Volatile
     private var availableSources: List<OnlinePluginSource> = emptyList()
@@ -136,6 +138,12 @@ class OnlineCoordinator(
     // ------------------------------------------------------------------ sources / settings
 
     fun refreshSources() {
+        // Only the most recent refresh may publish its snapshot; overlapping
+        // refreshes (init / resume / plugin changes) cannot regress sources.
+        val gen = synchronized(sourcesLock) {
+            sourcesGeneration += 1
+            sourcesGeneration
+        }
         scope.launch {
             val sources = withContext(Dispatchers.IO) {
                 runCatching { discoverOnlineSources(manager) }.getOrDefault(emptyList())
@@ -149,8 +157,11 @@ class OnlineCoordinator(
                     }
                 }
             }
-            availableSources = sources
-            pluginAvailability = availability
+            synchronized(sourcesLock) {
+                if (sourcesGeneration != gen) return@launch
+                availableSources = sources
+                pluginAvailability = availability
+            }
             applySettings(controller.settings.value)
         }
     }
