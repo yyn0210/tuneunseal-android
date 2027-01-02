@@ -7,8 +7,9 @@ val measurePluginHost = providers.gradleProperty("measurePluginHost")
     .map(String::toBoolean)
     .getOrElse(false)
 
-// Optional build-time version override, used by the manual release workflow
-// (`-PversionName=0.1.0 -PversionCode=1`) and equivalent environment variables.
+// Optional build-time version override, used by the release workflow
+// (v* tag pushes and workflow_dispatch re-runs; `-PversionName=0.1.0 -PversionCode=1`)
+// and equivalent environment variables.
 // Without an override the local/dev defaults below are unchanged.
 fun resolvedOverride(propertyName: String, envName: String): String? =
     providers.gradleProperty(propertyName).orNull?.takeIf { it.isNotBlank() }

@@ -146,3 +146,38 @@ workflow 中的保护措施：
 | `keystore/alias/password could not be opened` | Secret 内容或密码错误 | 在受控环境校验 keystore 后更新 Secrets |
 | Release 已存在 | 该 tag 已有 Release | 不覆盖；由项目经理/所有者决定后续版本号或人工处理 |
 | 已发布资产与预期不一致 | 上传遗漏或命名变更 | 检查 `release-reports` artifact 与日志，确认原因后按流程补发新版本；不静默覆盖 |
+| `gh release create` 已创建 Release/draft，但后续资产上传或资产核对失败 | workflow 非零退出，但该 tag 的 Release 已存在；直接重跑会命中「已有 Release fail-closed」 | 先人工核对并删除该 Release 或 draft（`gh release delete <tag>`，必要时加 `--cleanup-tag` 仅当允许重建 tag），再通过 `workflow_dispatch` 以同一 tag 重跑；**禁止覆盖已有 Release** |
+
+失败恢复说明：若 `gh release create` 已创建 Release（或 draft）后资产上传或资产核对失败，workflow 会以非零退出；此时不要直接重跑（会命中「已有 Release fail-closed」）。恢复步骤为：先人工核对 Release 状态并删除该 Release/draft（`gh release delete <tag>`；若为 draft 也可在 GitHub Release 页面删除），确认 tag 仍指向同一发布基线 commit 且未被删除，再通过 **Actions → Release → Run workflow**（`workflow_dispatch`）以同一 tag 重跑，重跑会重新执行全部门禁并创建新的 Release。禁止覆盖已有 Release。
+
+## 9. v0.1.0 发布记录（2027-01-02）
+
+| 项目 | 值 |
+| --- | --- |
+| tag | `v0.1.0`（annotated tag，target `189276c9c11eeac5f6ea916f00717f4d2ec5b8e8`，创建并推送于 2027-01-02） |
+| 发布基线 commit | `189276c9c11eeac5f6ea916f00717f4d2ec5b8e8`（PR #8 合并后的 `main`：含 release workflow 与文档，M0–M4，**不含 M5**） |
+| 触发方式 | 推送 `v0.1.0` tag（`push: tags: ['v*']`） |
+| Release workflow run | [`53285807614`](https://github.com/yyn0210/tuneunseal-android/actions/runs/53285807614)，**success** |
+| push CI（`main`） | run `53285760101`，**success** |
+| GitHub Release | https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0，名称 `TuneUnseal Android v0.1.0`，发布时间 `2027-01-02T10:44:42Z`，非 draft、非 prerelease |
+| Release 说明来源 | `docs/release-notes-v0.1.0.md` |
+| 签名结果 | 仓库当前 0 个签名 Secrets → 未签名 release APK/AAB + debug 签名预览包 |
+
+实际 Release 资产（14 项，全部 uploaded；以 GitHub Release 列表与 `SHA256SUMS.txt` 为准）：
+
+- `tuneunseal-v0.1.0-unsigned.apk`（未签名，不可直接安装）
+- `tuneunseal-v0.1.0-unsigned.aab`（未签名）
+- `tuneunseal-v0.1.0-debug.apk`（debug 签名预览包，非生产签名）
+- `tuneunseal-v0.1.0-sbom-app.json`
+- `tuneunseal-v0.1.0-sbom-plugin-host.json`
+- `THIRD_PARTY_NOTICES.md`
+- `LICENSE`
+- `NOTICE`
+- `PRIVACY.md`
+- `TERMS.md`
+- `COPYRIGHT.md`
+- `TAKEDOWN.md`
+- `SECURITY.md`
+- `SHA256SUMS.txt`
+
+未生成 `tuneunseal-v0.1.0.apk` / `tuneunseal-v0.1.0.aab`（无完整签名 Secrets，符合第 4 节口径）。公开发布记录见 [`docs/releases/v0.1.0.md`](releases/v0.1.0.md)。

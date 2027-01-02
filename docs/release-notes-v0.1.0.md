@@ -10,6 +10,14 @@ TuneUnseal Android 的第一个公开预览版本（v0.1.0）。本版本面向�
 - 构建工具链：JDK 17、Gradle 8.14.3、Android Gradle Plugin 8.13.2、Kotlin 2.2.21
 - Release 构建由 `.github/workflows/release.yml` 在推送 `v*` tag（`push: tags: ['v*']`）时自动触发；保留 `workflow_dispatch` 作为手动重跑入口，同一 tag 的 Release 已存在时 fail-closed（不覆盖）
 
+## 发布状态
+
+- **已于 2027-01-02 发布**：Release [TuneUnseal Android v0.1.0](https://github.com/yyn0210/tuneunseal-android/releases/tag/v0.1.0)（发布时间 `2027-01-02T10:44:42Z`，非 draft、非 prerelease）
+- 发布基线：tag `v0.1.0` → commit `189276c9c11eeac5f6ea916f00717f4d2ec5b8e8`（`main`）
+- 触发 run：[`53285807614`](https://github.com/yyn0210/tuneunseal-android/actions/runs/53285807614)（**success**）；`main` push CI run `53285760101`（**success**）
+- 签名结果：仓库当前 0 个签名 Secrets，因此本次实际发布为**未签名 release APK/AAB + debug 签名预览包**；`tuneunseal-v0.1.0.apk`/`tuneunseal-v0.1.0.aab` 未生成（未配置完整签名 Secrets）
+- 实际 Release 资产共 14 项：`tuneunseal-v0.1.0-unsigned.apk`、`tuneunseal-v0.1.0-unsigned.aab`、`tuneunseal-v0.1.0-debug.apk`、`tuneunseal-v0.1.0-sbom-app.json`、`tuneunseal-v0.1.0-sbom-plugin-host.json`、`THIRD_PARTY_NOTICES.md`、`LICENSE`、`NOTICE`、`PRIVACY.md`、`TERMS.md`、`COPYRIGHT.md`、`TAKEDOWN.md`、`SECURITY.md`、`SHA256SUMS.txt`
+
 ## 已包含的功能（M0–M4）
 
 - **M0 工程、合规与 CI 基线**：多模块 Gradle 工程、许可证（NO CLAUDE License 1.0，NCL-1.0）与合规文档、CycloneDX SBOM、第三方组件声明、敏感信息 fail-closed 扫描、只读权限 CI。
@@ -32,9 +40,9 @@ TuneUnseal Android 的第一个公开预览版本（v0.1.0）。本版本面向�
 | 资产名 | 说明 |
 | --- | --- |
 | `tuneunseal-v0.1.0-unsigned.apk` | 未配置发布签名密钥时的 release APK（R8 压缩 + 资源压缩）。**未签名，不能直接安装**，仅用于体积/内容核对与后续签名准备。 |
-| `tuneunseal-v0.1.0.apk` | 仅当仓库配置了完整发布签名 Secrets 时生成并上传；release 签名，可安装。 |
+| `tuneunseal-v0.1.0.apk` | 仅当仓库配置了完整发布签名 Secrets 时生成并上传；release 签名，可安装。v0.1.0 发布时未配置签名 Secrets，因此实际**未生成**。 |
 | `tuneunseal-v0.1.0-debug.apk` | **debug 签名预览包**：可安装，用于快速预览与验证；包含 debug-only 调试入口（`PluginCliDebugReceiver`，受 debug-only 签名权限保护）、体积更大、可调试，**非生产签名**，不用于正式分发。 |
-| `tuneunseal-v0.1.0-unsigned.aab` / `tuneunseal-v0.1.0.aab` | 对应未签名/已签名的 Android App Bundle；未签名 AAB 仅供后续商店签名准备，不能直接安装。 |
+| `tuneunseal-v0.1.0-unsigned.aab` / `tuneunseal-v0.1.0.aab` | 对应未签名/已签名的 Android App Bundle；未签名 AAB 仅供后续商店签名准备，不能直接安装。v0.1.0 发布时未配置签名 Secrets，实际只生成 `tuneunseal-v0.1.0-unsigned.aab`，`.aab` 未生成。 |
 | `tuneunseal-v0.1.0-sbom-app.json` | `:app` 的 CycloneDX SBOM（`app/build/reports/cyclonedx/bom.json`）。 |
 | `tuneunseal-v0.1.0-sbom-plugin-host.json` | `:core:plugin-host` 的 CycloneDX SBOM。 |
 | `THIRD_PARTY_NOTICES.md` | 第三方组件声明（146 个组件，全部 Apache-2.0）。 |
@@ -72,7 +80,17 @@ Get-FileHash -Algorithm SHA256 .\tuneunseal-v0.1.0-debug.apk
 - `android.permission.WAKE_LOCK`
 - `android.permission.INTERNET`（仅用于插件宿主 `http_request`；应用本身无网络遥测）
 
+除上述 5 项应用权限外，合并后的 APK Manifest 还包含以下由依赖自动声明的权限（不改变权限边界，与 Manifest 一致）：
+
+- `android.permission.ACCESS_NETWORK_STATE` — 由 `androidx.media3:media3-common` 传递声明（Media3 依赖自 M2 引入，M4 基线 APK 已包含）
+- `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` — 由 `androidx.core` 自动声明的 signature 权限（合并后带应用包名前缀）
+
 不请求存储、媒体库、位置、电话等权限；本地文件访问仅通过 SAF 授权。`allowBackup="false"`。
+
+## 发布记录
+
+- 公开发布记录：[`docs/releases/v0.1.0.md`](releases/v0.1.0.md)
+- 发布运行手册：[`docs/release-process.md`](release-process.md)
 
 ## 合规与隐私边界
 
